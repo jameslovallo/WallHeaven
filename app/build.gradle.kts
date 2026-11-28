@@ -16,8 +16,8 @@ android {
     applicationId = "com.aistudio.walle.kzpvt"
     minSdk = 24
     targetSdk = 36
-    versionCode = 2
-    versionName = "1.1"
+    versionCode = 1001024
+    versionName = "1001024.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

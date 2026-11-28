@@ -14,7 +14,10 @@ interface FavoriteDao {
     @Query("SELECT * FROM favorite_wallpapers WHERE LOWER(purity) IN (:purities) OR (purity = '' AND 'sfw' IN (:purities)) ORDER BY addedTimestamp DESC")
     suspend fun getFavoritesByPuritiesDirect(purities: List<String>): List<FavoriteWallpaper>
 
-    @Query("SELECT * FROM favorite_wallpapers WHERE purity IN (:purities) ORDER BY RANDOM() LIMIT 1")
+    @Query("SELECT COUNT(*) FROM favorite_wallpapers WHERE LOWER(purity) IN (:purities) OR (purity = '' AND 'sfw' IN (:purities))")
+    fun getFavoritesCountByPurities(purities: List<String>): Flow<Int>
+
+    @Query("SELECT * FROM favorite_wallpapers WHERE LOWER(purity) IN (:purities) OR (purity = '' AND 'sfw' IN (:purities)) ORDER BY RANDOM() LIMIT 1")
     suspend fun getRandomFavorite(purities: List<String>): FavoriteWallpaper?
 
     @Query("SELECT * FROM favorite_wallpapers WHERE id = :id LIMIT 1")
