@@ -9,6 +9,7 @@ import com.example.data.local.CurrentWallpaperInfo
 import com.example.data.local.FavoriteWallpaper
 import com.example.data.model.ModeFilterSettings
 import com.example.data.model.Wallpaper
+import com.example.util.FolderUtils
 import com.example.worker.WallpaperIntervalWorker
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -44,6 +45,9 @@ data class WallEUIState(
     val apiKey: String = "",
     val intervalMinutes: Int = 60,
     val localFolderUri: String = "",
+    val localFolderDisplayName: String = "",
+    val localFolderHasPermission: Boolean = true,
+    val otherModeFavoritesCount: Int = 0,
     val isScheduleEnabled: Boolean = true,
     val isSlideshowPaused: Boolean = false,
     val isFavoritesLoading: Boolean = false,
@@ -77,10 +81,22 @@ class WallEViewModel(application: Application) : AndroidViewModel(application) {
     fun loadFavoritesFromFolder(uri: String) {
         if (uri.isBlank()) return
         folderLoadJob?.cancel()
-        _uiState.value = _uiState.value.copy(isFavoritesLoading = true)
+        val displayName = FolderUtils.formatFolderDisplayName(app, uri)
+        val canRead = repository.canReadFolder(uri)
+        _uiState.value = _uiState.value.copy(
+            localFolderUri = uri,
+            localFolderDisplayName = displayName,
+            localFolderHasPermission = canRead,
+            isFavoritesLoading = canRead
+        )
+        if (!canRead) return
         folderLoadJob = viewModelScope.launch {
             try {
-                repository.syncAndLoadFromSelectedFolder(uri)
+                val synced = repository.syncAndLoadFromSelectedFolder(uri)
+                _uiState.value = _uiState.value.copy(localFolderHasPermission = synced)
+                if (synced) {
+                    _pendingRemovedFavoriteIds.value = emptySet()
+                }
             } finally {
                 if (folderLoadJob == kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]) {
                     _uiState.value = _uiState.value.copy(isFavoritesLoading = false)
@@ -125,7 +141,13 @@ class WallEViewModel(application: Application) : AndroidViewModel(application) {
         }
         viewModelScope.launch {
             repository.localFolderUri.collect { uri ->
-                _uiState.value = _uiState.value.copy(localFolderUri = uri)
+                val displayName = if (uri.isNotBlank()) FolderUtils.formatFolderDisplayName(app, uri) else ""
+                val canRead = if (uri.isNotBlank()) repository.canReadFolder(uri) else true
+                _uiState.value = _uiState.value.copy(
+                    localFolderUri = uri,
+                    localFolderDisplayName = displayName,
+                    localFolderHasPermission = canRead
+                )
                 if (uri.isNotBlank()) {
                     loadFavoritesFromFolder(uri)
                 }
@@ -153,10 +175,12 @@ class WallEViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
-        // Track when favorites load from database
+        // Track opposite-mode favorites count so empty-state messaging stays accurate
         viewModelScope.launch {
-            favorites.collect {
-                _uiState.value = _uiState.value.copy(isFavoritesLoading = false)
+            isNsfwMode.flatMapLatest { nsfw ->
+                repository.getOppositeModeFavoritesCount(nsfw)
+            }.collect { count ->
+                _uiState.value = _uiState.value.copy(otherModeFavoritesCount = count)
             }
         }
 
@@ -349,6 +373,8 @@ class WallEViewModel(application: Application) : AndroidViewModel(application) {
     fun toggleFavoriteWallpaper(wallpaper: Wallpaper) {
         if (wallpaper.isFavorite) {
             _pendingRemovedFavoriteIds.value = _pendingRemovedFavoriteIds.value + wallpaper.id
+        } else {
+            _pendingRemovedFavoriteIds.value = _pendingRemovedFavoriteIds.value - wallpaper.id
         }
         viewModelScope.launch {
             val newFavStatus = repository.toggleFavorite(
@@ -415,6 +441,8 @@ class WallEViewModel(application: Application) : AndroidViewModel(application) {
         if (current.id.isBlank()) return
         if (_uiState.value.isCurrentFavorite) {
             _pendingRemovedFavoriteIds.value = _pendingRemovedFavoriteIds.value + current.id
+        } else {
+            _pendingRemovedFavoriteIds.value = _pendingRemovedFavoriteIds.value - current.id
         }
         viewModelScope.launch {
             repository.toggleFavorite(
@@ -499,9 +527,17 @@ class WallEViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setLocalFolderUri(uri: String) {
+        val displayName = if (uri.isNotBlank()) FolderUtils.formatFolderDisplayName(app, uri) else ""
+        val canRead = if (uri.isNotBlank()) repository.canReadFolder(uri) else true
+        _uiState.value = _uiState.value.copy(
+            localFolderUri = uri,
+            localFolderDisplayName = displayName,
+            localFolderHasPermission = canRead
+        )
         viewModelScope.launch {
+            val storedUri = preferences.localFolderUriFlow.first()
             preferences.setLocalFolderUri(uri)
-            if (uri.isNotBlank()) {
+            if (uri.isNotBlank() && uri == storedUri) {
                 loadFavoritesFromFolder(uri)
             }
         }

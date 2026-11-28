@@ -27,8 +27,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import com.example.util.FolderUtils
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 import java.io.OutputStreamWriter
 
 class WallpaperRepository(
@@ -67,21 +69,81 @@ class WallpaperRepository(
             return if (cleaned.isEmpty()) null else cleaned.joinToString(" ")
         }
 
-        fun extractWallhavenId(raw: String): String {
-            var id = raw.trim()
-            if (id.startsWith("like:", ignoreCase = true)) {
-                id = id.substringAfter("like:").trim()
+        fun normalizeWallpaperId(raw: String): String {
+            if (raw.isBlank()) return ""
+            var s = raw.trim()
+            if (s.startsWith("like:", ignoreCase = true)) {
+                s = s.substringAfter(':').trim()
             }
-            if (id.contains("/")) {
-                val segment = id.substringAfterLast("/")
-                id = segment.removePrefix("wallhaven-").substringBefore(".")
+            if (s.contains('/')) {
+                s = s.substringAfterLast('/')
             }
-            if (id.startsWith("wallhaven-", ignoreCase = true)) {
-                id = id.substringAfter("wallhaven-").trim()
+            if (s.contains('\\')) {
+                s = s.substringAfterLast('\\')
             }
-            return id.substringBefore(".")
+            s = s.substringBefore('?').substringBefore('#')
+            if (s.contains('.')) {
+                s = s.substringBeforeLast('.')
+            }
+            s = s.trim().lowercase()
+            if (s.startsWith("wallhaven-")) {
+                s = s.removePrefix("wallhaven-")
+            }
+            return s.trim()
+        }
+
+        fun extractWallhavenId(raw: String): String = normalizeWallpaperId(raw)
+
+        fun extractOffsetFromJson(item: Any?): Float? {
+            if (item == null) return null
+            return when (item) {
+                is Number -> {
+                    val d = item.toDouble()
+                    if (d.isNaN()) null
+                    else when {
+                        d in 0.0..1.0 -> d.toFloat()
+                        d in 1.0..100.0 -> (d / 100.0).toFloat().coerceIn(0f, 1f)
+                        else -> null
+                    }
+                }
+                is String -> {
+                    val cleaned = item.trim().removeSuffix("%").trim()
+                    val parsed = cleaned.toDoubleOrNull() ?: return null
+                    when {
+                        parsed in 0.0..1.0 -> parsed.toFloat()
+                        parsed in 1.0..100.0 -> (parsed / 100.0).toFloat().coerceIn(0f, 1f)
+                        else -> null
+                    }
+                }
+                is JSONObject -> {
+                    val candidateKeys = listOf(
+                        "horizontalOffset", "horizontal_offset",
+                        "cropOffset", "crop_offset",
+                        "offset", "position",
+                        "xOffset", "x_offset",
+                        "horizontalPosition", "x", "crop"
+                    )
+                    for (key in candidateKeys) {
+                        if (item.has(key) && !item.isNull(key)) {
+                            val off = extractOffsetFromJson(item.opt(key))
+                            if (off != null) return off
+                        }
+                    }
+                    null
+                }
+                else -> null
+            }
         }
     }
+
+    data class IndexedWallpaperEntry(
+        val id: String,
+        val offset: Float? = null,
+        val purity: String? = null,
+        val category: String? = null,
+        val url: String? = null,
+        val timestamp: Long? = null
+    )
 
     fun getCachedOffset(id: String): Float? {
         if (id.isBlank()) return null
@@ -148,6 +210,13 @@ class WallpaperRepository(
         val purities = if (isNsfw) listOf("sketchy", "nsfw") else listOf("sfw")
         return favoriteDao.getFavoritesByPurities(purities)
     }
+
+    fun getOppositeModeFavoritesCount(isNsfw: Boolean): Flow<Int> {
+        val oppositePurities = if (isNsfw) listOf("sfw") else listOf("sketchy", "nsfw")
+        return favoriteDao.getFavoritesCountByPurities(oppositePurities)
+    }
+
+    fun canReadFolder(uriString: String): Boolean = FolderUtils.canReadFolder(context, uriString)
 
     fun isFavorite(id: String): Flow<Boolean> {
         return favoriteDao.isFavorite(id)
@@ -423,16 +492,11 @@ class WallpaperRepository(
 
     private fun imageIdFromFileName(name: String): String? {
         val lower = name.lowercase()
-        if (name.equals("index.json", ignoreCase = true)) return null
+        if (name.startsWith(".") || name.equals("index.json", ignoreCase = true)) return null
         if (!(lower.endsWith(".jpg") || lower.endsWith(".jpeg") || lower.endsWith(".png") || lower.endsWith(".webp"))) {
             return null
         }
-        val baseId = name.substringBeforeLast('.')
-        return if (baseId.startsWith("wallhaven-", ignoreCase = true)) {
-            baseId.substringAfter("wallhaven-")
-        } else {
-            baseId
-        }
+        return normalizeWallpaperId(name).takeIf { it.isNotBlank() }
     }
 
     private fun hasWebPMagic(file: DocumentFile): Boolean {
@@ -463,29 +527,80 @@ class WallpaperRepository(
     }
 
     /**
-     * Map of normalized id -> (file, purity) for images directly in
-     * sfw/, nsfw/, and the selected root. Used only to check existence
-     * for index entries during import.
+     * Builds a map of normalized id -> (DocumentFile, purity) across `sfw/`,
+     * `nsfw/`, root, and nested subfolders (up to depth 3), falling back to
+     * direct filesystem traversal when All-Files access is granted.
      */
-    private fun buildLocalFileMap(rootDoc: DocumentFile): Map<String, Pair<DocumentFile, String>> {
+    private fun buildLocalFileMap(
+        rootDoc: DocumentFile?,
+        directDir: File? = null
+    ): Map<String, Pair<DocumentFile, String>> {
         val map = mutableMapOf<String, Pair<DocumentFile, String>>()
-        val dirs = listOf(
-            rootDoc.findFile("sfw") to "sfw",
-            rootDoc.findFile("nsfw") to "nsfw",
-            rootDoc to "sfw"
-        )
-        for ((dir, defaultPurity) in dirs) {
-            if (dir == null || !dir.exists() || !dir.isDirectory) continue
-            for (file in dir.listFiles()) {
-                if (file.isDirectory) continue
-                val name = file.name ?: continue
-                if (name.equals("index.json", ignoreCase = true)) continue
-                val id = imageIdFromFileName(name) ?: continue
-                if (!map.containsKey(id)) {
-                    map[id] = file to defaultPurity
+
+        fun walkDoc(dir: DocumentFile, inheritedPurity: String, depth: Int) {
+            val entries = try {
+                dir.listFiles()
+            } catch (e: Exception) {
+                Log.w("WallpaperRepo", "Could not list ${dir.uri} (depth=$depth)", e)
+                return
+            }
+            for (entry in entries) {
+                val name = entry.name ?: continue
+                if (name.startsWith(".")) continue
+                if (entry.isDirectory) {
+                    if (depth < 3) {
+                        val subPurity = when {
+                            name.equals("nsfw", ignoreCase = true) -> "nsfw"
+                            name.equals("sketchy", ignoreCase = true) -> "sketchy"
+                            name.equals("sfw", ignoreCase = true) -> "sfw"
+                            else -> inheritedPurity
+                        }
+                        walkDoc(entry, subPurity, depth + 1)
+                    }
+                } else {
+                    val id = imageIdFromFileName(name) ?: continue
+                    if (!map.containsKey(id)) {
+                        map[id] = entry to inheritedPurity
+                    }
                 }
             }
         }
+
+        if (rootDoc != null && rootDoc.exists() && rootDoc.canRead()) {
+            walkDoc(rootDoc, "sfw", 0)
+        }
+
+        if (map.isEmpty() && directDir != null && directDir.exists() && directDir.isDirectory && directDir.canRead()) {
+            fun walkFile(dir: File, inheritedPurity: String, depth: Int) {
+                val entries = try {
+                    dir.listFiles() ?: return
+                } catch (_: Exception) {
+                    return
+                }
+                for (entry in entries) {
+                    val name = entry.name ?: continue
+                    if (name.startsWith(".")) continue
+                    if (entry.isDirectory) {
+                        if (depth < 3) {
+                            val subPurity = when {
+                                name.equals("nsfw", ignoreCase = true) -> "nsfw"
+                                name.equals("sketchy", ignoreCase = true) -> "sketchy"
+                                name.equals("sfw", ignoreCase = true) -> "sfw"
+                                else -> inheritedPurity
+                            }
+                            walkFile(entry, subPurity, depth + 1)
+                        }
+                    } else {
+                        val id = imageIdFromFileName(name) ?: continue
+                        if (!map.containsKey(id)) {
+                            map[id] = DocumentFile.fromFile(entry) to inheritedPurity
+                        }
+                    }
+                }
+            }
+            walkFile(directDir, "sfw", 0)
+        }
+
         return map
     }
 
@@ -958,111 +1073,211 @@ class WallpaperRepository(
         }
     }
 
+    private fun parseIndexJsonText(
+        jsonString: String,
+        targetMap: MutableMap<String, IndexedWallpaperEntry>,
+        onRootObject: ((JSONObject) -> Unit)? = null
+    ) {
+        if (jsonString.isBlank()) return
+        val trimmed = jsonString.trim()
+
+        fun recordObject(entry: JSONObject) {
+            val rawId = listOf(
+                entry.optString("id"),
+                entry.optString("filename"),
+                entry.optString("file"),
+                entry.optString("name"),
+                entry.optString("path"),
+                entry.optString("url")
+            ).firstOrNull { it.isNotBlank() } ?: return
+
+            val normId = normalizeWallpaperId(rawId)
+            if (normId.isBlank()) return
+
+            val offset = extractOffsetFromJson(entry)
+            val purity = entry.optString("purity").trim().lowercase().takeIf { it.isNotBlank() }
+            val category = entry.optString("category").trim().takeIf { it.isNotBlank() }
+            val url = entry.optString("url").trim().takeIf { it.isNotBlank() }
+            val timestamp = if (entry.has("timestamp")) entry.optLong("timestamp") else null
+
+            val existing = targetMap[normId]
+            if (existing == null || existing.offset == null) {
+                targetMap[normId] = IndexedWallpaperEntry(
+                    id = normId,
+                    offset = offset ?: existing?.offset,
+                    purity = purity ?: existing?.purity,
+                    category = category ?: existing?.category,
+                    url = url ?: existing?.url,
+                    timestamp = timestamp ?: existing?.timestamp
+                )
+            }
+        }
+
+        if (trimmed.startsWith("[")) {
+            val arr = JSONArray(trimmed)
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                recordObject(obj)
+            }
+        } else if (trimmed.startsWith("{")) {
+            val rootJson = JSONObject(trimmed)
+            onRootObject?.invoke(rootJson)
+            val arrayKeys = listOf("wallpapers", "favorites", "items", "images", "data", "list")
+            for (key in arrayKeys) {
+                val arr = rootJson.optJSONArray(key) ?: continue
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    recordObject(obj)
+                }
+            }
+        }
+    }
+
     /**
-     * Index-driven favorite import. index.json is the source of truth:
-     * read it, keep each entry whose image file exists (loaded with the
-     * stored horizontalOffset), drop entries whose file is missing from
-     * both the index and the DB. No thumbnails, no optimization, no
-     * face detection on import.
+     * Loads all image files and metadata from the selected folder.
+     * - Reads existing index.json (if any) to preserve sacred horizontalOffset values & metadata.
+     * - Imports every image file physically present in the folder (even if no index.json exists yet).
+     * - Drops index/DB rows whose image file is no longer on disk.
+     * - Returns true if folder was readable and synced, false if folder permissions are unavailable.
      */
-    suspend fun syncAndLoadFromSelectedFolder(folderUriString: String) = withContext(Dispatchers.IO) {
-        if (folderUriString.isBlank()) return@withContext
+    suspend fun syncAndLoadFromSelectedFolder(folderUriString: String): Boolean = withContext(Dispatchers.IO) {
+        if (folderUriString.isBlank()) return@withContext false
 
         try {
             folderMutex.withLock {
                 val folderUri = Uri.parse(folderUriString)
-                val rootDoc = DocumentFile.fromTreeUri(context, folderUri) ?: return@withLock
-                if (!rootDoc.canRead()) return@withLock
+                val rootDoc = DocumentFile.fromTreeUri(context, folderUri)
+                val directDir = if (FolderUtils.isAllFilesAccessGranted()) FolderUtils.treeUriToFile(folderUriString) else null
 
-                if (rootDoc.canWrite() && rootDoc.findFile(".nomedia") == null) {
+                val canReadSaf = rootDoc != null && rootDoc.exists() && rootDoc.canRead()
+                val canReadDirect = directDir != null && directDir.exists() && directDir.isDirectory && directDir.canRead()
+                if (!canReadSaf && !canReadDirect) {
+                    Log.w("WallpaperRepo", "Folder not readable (permission missing or folder moved): $folderUriString")
+                    return@withLock false
+                }
+
+                if (rootDoc != null && rootDoc.canWrite() && rootDoc.findFile(".nomedia") == null) {
                     try {
                         rootDoc.createFile("application/octet-stream", ".nomedia")
-                    } catch (e: Exception) {
+                    } catch (_: Exception) {
                     }
                 }
 
-                // 1. Read index.json (source of truth).
-                val indexFile = rootDoc.findFile("index.json")
-                val indexEntries = mutableListOf<JSONObject>()
-                if (indexFile != null && indexFile.exists()) {
-                    try {
-                        val jsonString = context.contentResolver.openInputStream(indexFile.uri)?.use { stream ->
-                            stream.bufferedReader().use { it.readText() }
-                        }
-                        if (!jsonString.isNullOrBlank()) {
-                            val rootJson = JSONObject(jsonString)
-                            // Portable settings travel with the library.
-                            // API key is intentionally NOT stored/loaded here:
-                            // the folder is user-shared/cloud-synced plaintext,
-                            // while the key is a secret kept in app DataStore.
-                            applyIndexMetadata(rootJson)
-                            val array = rootJson.optJSONArray("wallpapers")
-                            if (array != null) {
-                                for (i in 0 until array.length()) {
-                                    indexEntries.add(array.getJSONObject(i))
+                // 1. Read existing index.json (if present) via direct File and/or SAF.
+                val indexedByNormId = mutableMapOf<String, IndexedWallpaperEntry>()
+                var foundAnyIndexFile = false
+
+                if (canReadDirect && directDir != null) {
+                    val directCandidates = listOf(
+                        File(directDir, "index.json"),
+                        File(directDir, "sfw/index.json"),
+                        File(directDir, "nsfw/index.json")
+                    )
+                    for (file in directCandidates) {
+                        if (file.exists() && file.isFile && file.canRead()) {
+                            try {
+                                val text = file.readText()
+                                if (text.isNotBlank()) {
+                                    foundAnyIndexFile = true
+                                    parseIndexJsonText(text, indexedByNormId) { rootJson ->
+                                        // Portable settings handled below
+                                    }
+                                    val trimmed = text.trim()
+                                    if (trimmed.startsWith("{")) {
+                                        applyIndexMetadata(JSONObject(trimmed))
+                                    }
                                 }
+                            } catch (e: Exception) {
+                                Log.w("WallpaperRepo", "Error reading direct index ${file.absolutePath}", e)
                             }
                         }
-                    } catch (e: Exception) {
-                        Log.e("WallpaperRepo", "Error parsing existing index.json", e)
                     }
                 }
 
-                // 2. Map local files for existence checks.
-                val fileMap = buildLocalFileMap(rootDoc)
+                if (canReadSaf && rootDoc != null) {
+                    val safCandidates = mutableListOf<DocumentFile>()
+                    rootDoc.findFile("index.json")?.let { safCandidates.add(it) }
+                    rootDoc.listFiles().firstOrNull { it.name.equals("index.json", ignoreCase = true) }?.let { safCandidates.add(it) }
+                    rootDoc.listFiles()
+                        .filter { it.isDirectory && (it.name.equals("sfw", ignoreCase = true) || it.name.equals("nsfw", ignoreCase = true)) }
+                        .forEach { sub ->
+                            sub.findFile("index.json")?.let { safCandidates.add(it) }
+                            sub.listFiles().firstOrNull { it.name.equals("index.json", ignoreCase = true) }?.let { safCandidates.add(it) }
+                        }
 
-                // 3. Build surviving list fully in memory, then one DB
-                // transaction. Per-row inserts/deletes each emit the Room
-                // Flow (recompose + image loads); batching means one
-                // emission no matter the library size.
-                val currentId = try { preferences.currentWallpaperFlow.first().id } catch (e: Exception) { "" }
-                val existingById = favoriteDao.getAllFavoritesDirect().associateBy { it.id }
+                    for (doc in safCandidates.distinctBy { it.uri.toString() }) {
+                        if (doc.exists() && doc.canRead()) {
+                            try {
+                                val jsonString = context.contentResolver.openInputStream(doc.uri)?.use { stream ->
+                                    stream.bufferedReader().use { it.readText() }
+                                }
+                                if (!jsonString.isNullOrBlank()) {
+                                    foundAnyIndexFile = true
+                                    var parsedRoot: JSONObject? = null
+                                    parseIndexJsonText(jsonString, indexedByNormId) { rootJson ->
+                                        parsedRoot = rootJson
+                                    }
+                                    parsedRoot?.let { applyIndexMetadata(it) }
+                                }
+                            } catch (e: Exception) {
+                                Log.e("WallpaperRepo", "Error parsing SAF index.json ${doc.uri}", e)
+                            }
+                        }
+                    }
+                }
+
+                // 2. Discover all image files physically present in the folder.
+                val fileMap = buildLocalFileMap(rootDoc, directDir)
+
+                // 3. Build surviving favorites list from ALL discovered image files,
+                // preserving sacred offsets from index.json -> existing DB -> cache -> 0.5f.
+                val currentId = try { preferences.currentWallpaperFlow.first().id } catch (_: Exception) { "" }
+                val existingAll = favoriteDao.getAllFavoritesDirect()
+                val existingById = existingAll.associateBy { it.id }
+                val existingByNormId = existingAll.associateBy { normalizeWallpaperId(it.id) }
+
                 val toUpsert = mutableListOf<FavoriteWallpaper>()
                 val offsetPuts = mutableMapOf<String, Float>()
                 val survivingIds = mutableSetOf<String>()
-                var removedAny = false
-                for (entry in indexEntries) {
-                    val rawId = entry.optString("id")
-                    if (rawId.isBlank()) {
-                        removedAny = true
-                        continue
-                    }
-                    val id = extractWallhavenId(rawId)
-                    val local = fileMap[id]
-                    if (local == null) {
-                        removedAny = true
-                        continue
-                    }
-                    survivingIds.add(id)
+                var addedUnindexedFile = false
 
-                    val rawOffset = if (entry.has("horizontalOffset")) {
-                        entry.optDouble("horizontalOffset", Double.NaN)
-                    } else {
-                        Double.NaN
+                for ((normId, local) in fileMap) {
+                    val entry = indexedByNormId[normId]
+                    if (entry == null) {
+                        addedUnindexedFile = true
                     }
-                    val offset = if (!rawOffset.isNaN() && rawOffset in 0.0..1.0) {
-                        rawOffset.toFloat()
-                    } else {
-                        0.5f
-                    }
-                    offsetPuts[id] = offset
+                    val existing = existingById[normId] ?: existingByNormId[normId]
+
+                    survivingIds.add(normId)
+
+                    val offset = entry?.offset?.takeIf { it in 0f..1f }
+                        ?: existing?.horizontalOffset?.takeIf { it in 0f..1f }
+                        ?: getCachedOffset(normId)?.takeIf { it in 0f..1f }
+                        ?: 0.5f
+                    offsetPuts[normId] = offset
 
                     val localUri = local.first.uri
-                    val url = entry.optString("url").ifBlank { localUri.toString() }
+                    val url = entry?.url ?: existing?.url ?: localUri.toString()
+                    val purity = entry?.purity ?: existing?.purity?.takeIf { it.isNotBlank() } ?: local.second
+                    val category = entry?.category ?: existing?.category?.takeIf { it.isNotBlank() } ?: "all"
+                    val timestamp = entry?.timestamp
+                        ?: existing?.addedTimestamp
+                        ?: (local.first.lastModified().takeIf { it > 0L } ?: System.currentTimeMillis())
+
                     val candidate = FavoriteWallpaper(
-                        id = id,
+                        id = normId,
                         url = url,
                         thumbUrl = localUri.toString(),
-                        purity = entry.optString("purity").ifBlank { local.second },
-                        category = entry.optString("category").ifBlank { "all" },
+                        purity = purity,
+                        category = category,
                         horizontalOffset = offset,
-                        addedTimestamp = entry.optLong("timestamp", System.currentTimeMillis()),
-                        localFilePath = localUri.toString()
+                        addedTimestamp = timestamp,
+                        localFilePath = localUri.toString(),
+                        tags = existing?.tags ?: ""
                     )
-                    // Skip unchanged rows: re-inserting identical rows would
-                    // still invalidate the Flow and thrash the grid.
-                    val existing = existingById[id]
+
                     if (existing == null ||
+                        existing.id != candidate.id ||
                         existing.url != candidate.url ||
                         existing.purity != candidate.purity ||
                         existing.category != candidate.category ||
@@ -1074,14 +1289,12 @@ class WallpaperRepository(
                     }
                 }
 
-                // DB mirrors the index: drop rows not in the surviving set.
+                // Drop DB rows that are not present in the folder anymore.
                 val toDelete = existingById.keys.filter { it !in survivingIds }
-                if (toDelete.isNotEmpty()) removedAny = true
+                val removedAny = toDelete.isNotEmpty() || indexedByNormId.keys.any { it !in survivingIds }
 
                 favoriteDao.syncFavorites(toUpsert, toDelete)
 
-                // Single SharedPreferences flush for the whole import
-                // instead of one edit().apply() per image.
                 if (offsetPuts.isNotEmpty() || toDelete.isNotEmpty()) {
                     memoryOffsetCache.putAll(offsetPuts)
                     toDelete.forEach { memoryOffsetCache.remove(it) }
@@ -1091,19 +1304,21 @@ class WallpaperRepository(
                     }.apply()
                 }
 
-                // 4. Persist removals back to the index.
-                if (removedAny) {
+                // 4. Keep index.json synchronized if writable and files were added/removed or index was missing.
+                if (rootDoc != null && rootDoc.canWrite() &&
+                    (removedAny || addedUnindexedFile || (!foundAnyIndexFile && survivingIds.isNotEmpty()))
+                ) {
                     updateFolderMetadataIndex(rootDoc)
                 }
-                // Only wake the live wallpaper when its image was actually
-                // removed; a pure import doesn't change the current image,
-                // and the reload would decode a full image during grid load.
+
                 if (currentId.isNotBlank() && currentId in toDelete) {
                     notifyWallpaperChanged()
                 }
+                true
             }
         } catch (e: Exception) {
             Log.e("WallpaperRepo", "Error syncing and loading from selected folder", e)
+            false
         }
     }
 
@@ -1248,6 +1463,7 @@ class WallpaperRepository(
     private suspend fun updateFolderMetadataIndex(rootDoc: DocumentFile) {
         try {
             var indexFile = rootDoc.findFile("index.json")
+                ?: rootDoc.listFiles().firstOrNull { !it.isDirectory && it.name.equals("index.json", ignoreCase = true) }
             if (indexFile == null) {
                 indexFile = rootDoc.createFile("application/json", "index.json") ?: return
             }

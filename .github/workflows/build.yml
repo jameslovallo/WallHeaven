@@ -40,6 +40,44 @@ jobs:
           keytool -genkey -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
         fi
 
+    # Compute target version tag before building so the APK embeds the exact matching versionName & versionCode
+    - name: Compute Release Version
+      id: version
+      run: |
+        LATEST_TAG=$(git tag -l "v*.*.*" | sort -V | tail -n 1)
+        if [ -z "$LATEST_TAG" ]; then
+          BASE_VER=$(grep -oE 'versionName = "[^"]+"' app/build.gradle.kts | head -n 1 | cut -d'"' -f2)
+          if [ -z "$BASE_VER" ]; then
+            BASE_VER="1.1.23"
+          fi
+          MAJOR=$(echo "$BASE_VER" | cut -d. -f1)
+          MINOR=$(echo "$BASE_VER" | cut -d. -f2)
+          PATCH=$(echo "$BASE_VER" | cut -d. -f3)
+        else
+          CLEAN_TAG="${LATEST_TAG#v}"
+          MAJOR=$(echo "$CLEAN_TAG" | cut -d. -f1)
+          MINOR=$(echo "$CLEAN_TAG" | cut -d. -f2)
+          PATCH=$(echo "$CLEAN_TAG" | cut -d. -f3)
+        fi
+
+        if [ "${{ github.event_name }}" = "push" ] && { [ "${{ github.ref }}" = "refs/heads/main" ] || [ "${{ github.ref }}" = "refs/heads/master" ]; }; then
+          NEW_PATCH=$((PATCH + 1))
+        else
+          NEW_PATCH=${PATCH:-23}
+        fi
+
+        VERSION_NAME="${MAJOR}.${MINOR}.${NEW_PATCH}"
+        VERSION_CODE=$((MAJOR * 1000000 + MINOR * 1000 + NEW_PATCH))
+        NEW_TAG="v${VERSION_NAME}"
+
+        echo "NEW_TAG=$NEW_TAG" >> "$GITHUB_OUTPUT"
+        echo "VERSION_NAME=$VERSION_NAME" >> "$GITHUB_OUTPUT"
+        echo "VERSION_CODE=$VERSION_CODE" >> "$GITHUB_OUTPUT"
+        echo "Resolved build version: $VERSION_NAME (versionCode=$VERSION_CODE)"
+
+        sed -i "s/versionCode = [0-9]\+/versionCode = ${VERSION_CODE}/" app/build.gradle.kts
+        sed -i "s/versionName = \"[^\"]*\"/versionName = \"${VERSION_NAME}\"/" app/build.gradle.kts
+
     # Execute the build directly using the system-installed gradle
     - name: Build with Gradle
       run: gradle assembleDebug -Djava.awt.headless=true
@@ -56,22 +94,8 @@ jobs:
       env:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       run: |
-        # Find latest semver tag vX.Y.Z
-        LATEST_TAG=$(git tag -l "v*.*.*" | sort -V | tail -n 1)
-        if [ -z "$LATEST_TAG" ]; then
-          # Fallback to tag from gradle or initial 1.1.0
-          NEW_TAG="v1.1.1"
-        else
-          # Extract major, minor, patch
-          CLEAN_TAG="${LATEST_TAG#v}"
-          MAJOR=$(echo "$CLEAN_TAG" | cut -d. -f1)
-          MINOR=$(echo "$CLEAN_TAG" | cut -d. -f2)
-          PATCH=$(echo "$CLEAN_TAG" | cut -d. -f3)
-          NEW_PATCH=$((PATCH + 1))
-          NEW_TAG="v${MAJOR}.${MINOR}.${NEW_PATCH}"
-        fi
-
-        echo "Computed next release tag: $NEW_TAG"
+        NEW_TAG="${{ steps.version.outputs.NEW_TAG }}"
+        echo "Publishing release tag: $NEW_TAG"
         git config user.name "github-actions[bot]"
         git config user.email "github-actions[bot]@users.noreply.github.com"
         git tag -a "$NEW_TAG" -m "Release $NEW_TAG"

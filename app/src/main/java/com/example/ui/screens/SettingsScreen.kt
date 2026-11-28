@@ -25,6 +25,7 @@ import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Timelapse
 import androidx.compose.material.icons.filled.Wallpaper
 import androidx.compose.material3.Button
@@ -54,12 +55,14 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.ui.WallEUIState
 import com.example.ui.WallEViewModel
+import com.example.util.FolderUtils
 import com.example.wallpaper.WallELiveWallpaperService
 import kotlin.math.roundToInt
 
@@ -113,15 +116,7 @@ fun SettingsScreen(
         if (result.resultCode == android.app.Activity.RESULT_OK) {
             val uri = result.data?.data
             if (uri != null) {
-                try {
-                    context.contentResolver.takePersistableUriPermission(
-                        uri,
-                        Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-                    )
-                    android.util.Log.d("SettingsScreen", "Persisted read/write grant for $uri")
-                } catch (e: Exception) {
-                    android.util.Log.e("SettingsScreen", "takePersistableUriPermission failed for $uri", e)
-                }
+                FolderUtils.persistFolderUriPermission(context, result.data, uri)
                 viewModel.setLocalFolderUri(uri.toString())
             }
         }
@@ -499,6 +494,9 @@ fun SettingsScreen(
                 }
 
                 // Local User Folder Picker (Moved above API Key)
+                val folderSelected = uiState.localFolderUri.isNotBlank()
+                val folderLabel = uiState.localFolderDisplayName.ifBlank { "Selected Folder" }
+
                 OutlinedButton(
                     onClick = {
                         val pickerIntent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
@@ -520,8 +518,52 @@ fun SettingsScreen(
                     Icon(Icons.Default.Folder, contentDescription = null)
                     Spacer(modifier = Modifier.width(10.dp))
                     Text(
-                        if (uiState.localFolderUri.isNotBlank()) "Save Folder Selected" else "Select Save Folder"
+                        text = if (folderSelected) "Save Folder: $folderLabel" else "Select Save Folder",
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
+                }
+
+                if (folderSelected) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 4.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = if (uiState.localFolderHasPermission) {
+                                "Selected: $folderLabel"
+                            } else {
+                                "Permission needed for $folderLabel — tap button above to re-select"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (uiState.localFolderHasPermission) {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            } else {
+                                MaterialTheme.colorScheme.error
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("selected_folder_status")
+                        )
+                        if (uiState.localFolderHasPermission) {
+                            androidx.compose.material3.TextButton(
+                                onClick = { viewModel.loadFavoritesFromFolder(uiState.localFolderUri) },
+                                enabled = !uiState.isFavoritesLoading,
+                                modifier = Modifier.testTag("reload_folder_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Refresh,
+                                    contentDescription = "Reload folder",
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Reload")
+                            }
+                        }
+                    }
                 }
 
                 // Wallhaven API Key input
