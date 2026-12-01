@@ -4,18 +4,13 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Single-color themed-icon layer: tinted by Material You when enabled. -->
-    <path
-        android:fillColor="#00000000"
-        android:strokeColor="#000000"
-        android:strokeWidth="4"
-        android:pathData="M30,26 L78,26 A6,6 0 0,1 84,32 L84,76 A6,6 0 0,1 78,82 L30,82 A6,6 0 0,1 24,76 L24,32 A6,6 0 0,1 30,26 Z" />
-    <path
-        android:fillColor="#000000"
-        android:strokeColor="#00000000"
-        android:pathData="M66,43 A6,6 0 1,1 54,43 A6,6 0 1,1 66,43 Z" />
-    <path
-        android:fillColor="#000000"
-        android:strokeColor="#00000000"
-        android:pathData="M48,52 L62,68 L36,68 Z M59,48 L76,72 L42,72 Z" />
+    <group
+        android:scaleX="2.75"
+        android:scaleY="2.75"
+        android:translateX="21"
+        android:translateY="21">
+        <path
+            android:fillColor="#FF000000"
+            android:pathData="M4,4H11V2H4A2,2 0 0,0 2,4V11H4V4M10,13L6,18H18L15,14L12.97,16.71L10,13M17,8.5A1.5,1.5 0 0,0 15.5,7A1.5,1.5 0 0,0 14,8.5A1.5,1.5 0 0,0 15.5,10A1.5,1.5 0 0,0 17,8.5M20,2H13V4H20V11H22V4A2,2 0 0,0 20,2M20,20H13V22H20A2,2 0 0,0 22,20V13H20V20M4,13H2V20A2,2 0 0,0 4,22H11V20H4V13Z" />
+    </group>
 </vector>

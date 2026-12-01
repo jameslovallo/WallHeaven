@@ -12,6 +12,7 @@ import com.example.data.model.Wallpaper
 import com.example.util.FolderUtils
 import com.example.worker.WallpaperIntervalWorker
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -22,6 +23,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 data class WallEUIState(
     val isNsfwMode: Boolean = false,
@@ -77,28 +79,45 @@ class WallEViewModel(application: Application) : AndroidViewModel(application) {
     val uiState: StateFlow<WallEUIState> = _uiState.asStateFlow()
 
     private var folderLoadJob: Job? = null
+    private var folderLoadGeneration = 0
 
     fun loadFavoritesFromFolder(uri: String) {
         if (uri.isBlank()) return
+        val generation = ++folderLoadGeneration
         folderLoadJob?.cancel()
-        val displayName = FolderUtils.formatFolderDisplayName(app, uri)
-        val canRead = repository.canReadFolder(uri)
         _uiState.value = _uiState.value.copy(
             localFolderUri = uri,
-            localFolderDisplayName = displayName,
-            localFolderHasPermission = canRead,
-            isFavoritesLoading = canRead
+            isFavoritesLoading = true
         )
-        if (!canRead) return
         folderLoadJob = viewModelScope.launch {
+            // SAF metadata lookups hit the provider (network for cloud
+            // folders), so never do them on the main thread.
+            val displayName = withContext(Dispatchers.IO) {
+                FolderUtils.formatFolderDisplayName(app, uri)
+            }
+            val canRead = withContext(Dispatchers.IO) { repository.canReadFolder(uri) }
+            if (generation != folderLoadGeneration) return@launch
+            _uiState.value = _uiState.value.copy(
+                localFolderDisplayName = displayName,
+                localFolderHasPermission = canRead,
+                isFavoritesLoading = canRead
+            )
+            if (!canRead) return@launch
             try {
                 val synced = repository.syncAndLoadFromSelectedFolder(uri)
+                if (generation != folderLoadGeneration) return@launch
                 _uiState.value = _uiState.value.copy(localFolderHasPermission = synced)
                 if (synced) {
                     _pendingRemovedFavoriteIds.value = emptySet()
                 }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (generation == folderLoadGeneration) {
+                    _uiState.value = _uiState.value.copy(localFolderHasPermission = false)
+                }
             } finally {
-                if (folderLoadJob == kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]) {
+                if (generation == folderLoadGeneration) {
                     _uiState.value = _uiState.value.copy(isFavoritesLoading = false)
                 }
             }
@@ -141,13 +160,7 @@ class WallEViewModel(application: Application) : AndroidViewModel(application) {
         }
         viewModelScope.launch {
             repository.localFolderUri.collect { uri ->
-                val displayName = if (uri.isNotBlank()) FolderUtils.formatFolderDisplayName(app, uri) else ""
-                val canRead = if (uri.isNotBlank()) repository.canReadFolder(uri) else true
-                _uiState.value = _uiState.value.copy(
-                    localFolderUri = uri,
-                    localFolderDisplayName = displayName,
-                    localFolderHasPermission = canRead
-                )
+                _uiState.value = _uiState.value.copy(localFolderUri = uri)
                 if (uri.isNotBlank()) {
                     loadFavoritesFromFolder(uri)
                 }
@@ -527,17 +540,12 @@ class WallEViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setLocalFolderUri(uri: String) {
-        val displayName = if (uri.isNotBlank()) FolderUtils.formatFolderDisplayName(app, uri) else ""
-        val canRead = if (uri.isNotBlank()) repository.canReadFolder(uri) else true
-        _uiState.value = _uiState.value.copy(
-            localFolderUri = uri,
-            localFolderDisplayName = displayName,
-            localFolderHasPermission = canRead
-        )
         viewModelScope.launch {
             val storedUri = preferences.localFolderUriFlow.first()
             preferences.setLocalFolderUri(uri)
             if (uri.isNotBlank() && uri == storedUri) {
+                // Re-picking the same folder does not emit a new value, so load
+                // explicitly to refresh the library.
                 loadFavoritesFromFolder(uri)
             }
         }
