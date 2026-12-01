@@ -35,19 +35,7 @@ class WallEApplication : Application(), ImageLoaderFactory {
         appScope.launch {
             val interval = preferences.intervalMinutesFlow.first()
             WallpaperIntervalWorker.scheduleNext(this@WallEApplication, interval)
-
-            // When the app first loads after being installed, fetch an image matching the nature tag for sfw or the model tag for nsfw
-            val current = preferences.currentWallpaperFlow.first()
-            if (current.url.isBlank()) {
-                val isNsfw = preferences.isNsfwModeFlow.first()
-                val targetTag = if (isNsfw) "model" else "nature"
-                repository.fetchAndApplyInitialWallpaper(isNsfw, targetTag)
-            }
-
-            // Background startup check: optimize any local library images that
-            // are not yet stored as WebP (e.g. favorites added before this
-            // optimization existed). Non-blocking; already-optimized files skip.
-            repository.optimizeUnoptimizedWallpaperFiles()
+            repository.ensureInitialWallpaperLoaded()
         }
     }
 }

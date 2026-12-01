@@ -277,6 +277,12 @@ class ExampleUnitTest {
         assertEquals("94x38z", norm("https://w.wallhaven.cc/full/94/wallhaven-94x38z.jpg"))
         assertEquals("94x38z", norm("like:wallhaven-94x38z"))
         assertEquals("94x38z", norm("  94x38z  "))
+        assertEquals(
+            "94x38z",
+            norm("content://com.android.externalstorage.documents/tree/primary%3APictures/document/primary%3APictures%2Fsfw%2Fwallhaven-94x38z.webp")
+        )
+        assertEquals("my.pic.1", norm("my.pic.1"))
+        assertEquals("my.pic.1", norm("my.pic.1.webp"))
     }
 
     @Test

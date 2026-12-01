@@ -3,31 +3,52 @@ package com.example.util
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
-import android.os.Build
-import android.os.Environment
 import android.provider.DocumentsContract
 import android.util.Log
-import androidx.documentfile.provider.DocumentFile
-import java.io.File
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
 import java.net.URLDecoder
 
 object FolderUtils {
     private const val TAG = "FolderUtils"
+    private const val MIME_GOOGLE_DRIVE_FOLDER = "application/vnd.google-apps.folder"
 
-    /** A single entry returned by [listChildren]. */
+    /** A single entry returned by [listChildrenOrNull]. */
     data class SafDocument(
         val uri: Uri,
         val name: String,
         val isDirectory: Boolean,
-        val lastModified: Long = 0L
+        val lastModified: Long = 0L,
+        val canWrite: Boolean = false
     )
 
     private val CHILD_PROJECTION = arrayOf(
         DocumentsContract.Document.COLUMN_DOCUMENT_ID,
         DocumentsContract.Document.COLUMN_DISPLAY_NAME,
         DocumentsContract.Document.COLUMN_MIME_TYPE,
-        DocumentsContract.Document.COLUMN_LAST_MODIFIED
+        DocumentsContract.Document.COLUMN_LAST_MODIFIED,
+        DocumentsContract.Document.COLUMN_FLAGS
     )
+
+    private val DOC_INFO_PROJECTION = arrayOf(
+        DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+        DocumentsContract.Document.COLUMN_FLAGS
+    )
+
+    /**
+     * Resolves a SAF tree URI string into its root document URI so all
+     * operations go through [DocumentsContract] without `DocumentFile` wrappers.
+     */
+    fun treeRootUri(uriString: String): Uri? {
+        if (uriString.isBlank()) return null
+        return try {
+            val treeUri = Uri.parse(uriString)
+            val treeId = DocumentsContract.getTreeDocumentId(treeUri)
+            DocumentsContract.buildDocumentUriUsingTree(treeUri, treeId)
+        } catch (_: Exception) {
+            null
+        }
+    }
 
     /**
      * Converts a SAF tree URI (e.g. `content://.../tree/primary%3APictures%2FWalle`)
@@ -42,11 +63,7 @@ object FolderUtils {
                 fromUri
             } else {
                 val docName = if (context != null) {
-                    try {
-                        DocumentFile.fromTreeUri(context, uri)?.name
-                    } catch (_: Exception) {
-                        null
-                    }
+                    treeRootUri(uriString)?.let { queryDisplayName(context, it) }
                 } else {
                     null
                 }
@@ -88,8 +105,7 @@ object FolderUtils {
         }
         if (treePart.isBlank()) return ""
         // Cloud providers (e.g. Google Drive) use opaque tree ids such as
-        // "acc=1;doc=encoded=...". Those are not human-readable paths, so let
-        // callers fall back to the document's display name instead.
+        // "acc=1;doc=encoded=...". Let callers fall back to display name.
         if (treePart.contains('=') || treePart.contains(';')) return ""
         return decodeSafSegment(treePart)
     }
@@ -100,9 +116,7 @@ object FolderUtils {
         val volume = clean.substringBefore(':')
         val relPath = clean.substringAfter(':').trimStart('/')
         return when {
-            volume.equals("primary", ignoreCase = true) -> {
-                if (relPath.isNotBlank()) relPath else "Internal Storage"
-            }
+            volume.equals("primary", ignoreCase = true) -> relPath.ifBlank { "Internal Storage" }
             relPath.isNotBlank() -> "$volume/$relPath"
             else -> volume
         }
@@ -122,7 +136,6 @@ object FolderUtils {
         }
         try {
             context.contentResolver.takePersistableUriPermission(uri, primaryFlags)
-            Log.d(TAG, "Persisted URI grant (flags=$primaryFlags) for $uri")
         } catch (e: Exception) {
             Log.w(TAG, "takePersistableUriPermission(flags=$primaryFlags) failed for $uri, retrying READ-only", e)
             try {
@@ -130,145 +143,65 @@ object FolderUtils {
                     uri,
                     Intent.FLAG_GRANT_READ_URI_PERMISSION
                 )
-                Log.d(TAG, "Persisted READ-only URI grant for $uri")
             } catch (ex: Exception) {
                 Log.e(TAG, "takePersistableUriPermission READ fallback failed for $uri", ex)
             }
         }
     }
 
-    fun isAllFilesAccessGranted(): Boolean {
+    fun canReadFolder(context: Context, uriString: String): Boolean {
+        val rootDocUri = treeRootUri(uriString) ?: return false
         return try {
-            Build.VERSION.SDK_INT < 30 || Environment.isExternalStorageManager()
+            context.contentResolver.query(
+                rootDocUri,
+                arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID),
+                null,
+                null,
+                null
+            )?.use { it.moveToFirst() } == true
         } catch (_: Exception) {
             false
         }
     }
 
-    fun treeUriToFile(uriString: String): File? {
-        if (uriString.isBlank()) return null
+    fun canWriteDirectory(context: Context, dirUri: Uri): Boolean {
         return try {
-            val treeUri = Uri.parse(uriString)
-            val treeId = try {
-                DocumentsContract.getTreeDocumentId(treeUri)
-            } catch (_: Exception) {
-                val decoded = URLDecoder.decode(uriString, "UTF-8")
-                if (decoded.contains("/tree/")) {
-                    decoded.substringAfterLast("/tree/").substringBefore("/document/")
-                } else {
-                    return null
-                }
+            context.contentResolver.query(
+                dirUri,
+                arrayOf(DocumentsContract.Document.COLUMN_FLAGS),
+                null,
+                null,
+                null
+            )?.use { cursor ->
+                if (!cursor.moveToFirst()) return false
+                val idx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_FLAGS)
+                if (idx < 0) return false
+                val flags = cursor.getInt(idx)
+                (flags and DocumentsContract.Document.FLAG_DIR_SUPPORTS_CREATE) != 0 ||
+                    (flags and DocumentsContract.Document.FLAG_SUPPORTS_WRITE) != 0
+            } ?: false
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun queryDisplayName(context: Context, docUri: Uri): String? {
+        return try {
+            context.contentResolver.query(docUri, DOC_INFO_PROJECTION, null, null, null)?.use { c ->
+                if (!c.moveToFirst()) return null
+                val idx = c.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+                if (idx >= 0) c.getString(idx) else null
             }
-            val parts = treeId.split(":", limit = 2)
-            val volume = parts.getOrNull(0) ?: return null
-            val relPath = parts.getOrNull(1)?.let { URLDecoder.decode(it, "UTF-8") } ?: ""
-            val base = when (volume.lowercase()) {
-                "primary" -> "/storage/emulated/0"
-                else -> "/storage/$volume"
-            }
-            val file = File(base, relPath)
-            if (file.exists() && file.isDirectory) file else null
         } catch (_: Exception) {
             null
-        }
-    }
-
-    fun canReadFolder(context: Context, uriString: String): Boolean {
-        if (uriString.isBlank()) return false
-        return try {
-            val uri = Uri.parse(uriString)
-            val doc = DocumentFile.fromTreeUri(context, uri)
-            if (doc != null && doc.exists() && doc.canRead()) {
-                return true
-            }
-            if (isAllFilesAccessGranted()) {
-                val fileDir = treeUriToFile(uriString)
-                if (fileDir != null && fileDir.exists() && fileDir.isDirectory && fileDir.canRead()) {
-                    return true
-                }
-            }
-            false
-        } catch (_: Exception) {
-            false
         }
     }
 
     /**
-     * Lists the direct children of a SAF directory in a single provider query.
-     *
-     * `DocumentFile.listFiles()` returns lazy documents, and every call to
-     * `name` / `isDirectory` / `lastModified` performs its own ContentResolver
-     * query. On cloud providers such as Google Drive each of those is a network
-     * round trip, so scanning a folder with N files costs O(N) queries and
-     * appears to hang. This helper fetches everything the scanner needs with one
-     * query per directory instead.
-     *
-     * @return the children, or null when the directory could not be listed, so
-     * callers that prune data can distinguish an empty folder from a transient
-     * provider failure.
+     * Lists direct children of a SAF directory in a single ContentResolver query.
+     * Returns null when the directory cannot be listed (provider failure / missing permission).
      */
     fun listChildrenOrNull(context: Context, dirUri: Uri): List<SafDocument>? {
-        val fast = try {
-            queryChildren(context, dirUri)
-        } catch (e: Exception) {
-            Log.w(TAG, "Fast SAF listing failed for $dirUri, falling back to DocumentFile", e)
-            null
-        }
-        if (fast != null) return fast
-
-        return try {
-            // DocumentFile can only resolve a directory when its URI is the
-            // tree root; child document URIs need the parent, which the fast
-            // path already handles for every DocumentsContract provider.
-            val treeDocId = try {
-                DocumentsContract.getTreeDocumentId(dirUri)
-            } catch (_: Exception) {
-                null
-            }
-            val docId = documentIdOf(dirUri)
-            val dir = if (treeDocId != null && docId == treeDocId) {
-                DocumentFile.fromTreeUri(context, dirUri)
-            } else {
-                null
-            } ?: return null
-            dir.listFiles().mapNotNull { child ->
-                val name = try {
-                    child.name
-                } catch (_: Exception) {
-                    null
-                } ?: return@mapNotNull null
-                SafDocument(
-                    uri = child.uri,
-                    name = name,
-                    isDirectory = try {
-                        child.isDirectory
-                    } catch (_: Exception) {
-                        false
-                    },
-                    lastModified = try {
-                        child.lastModified()
-                    } catch (_: Exception) {
-                        0L
-                    }
-                )
-            }
-        } catch (e: Exception) {
-            Log.w(TAG, "Fallback SAF listing failed for $dirUri", e)
-            null
-        }
-    }
-
-    /** Like [listChildrenOrNull] but returns an empty list on failure. */
-    fun listChildren(context: Context, dirUri: Uri): List<SafDocument> {
-        return listChildrenOrNull(context, dirUri).orEmpty()
-    }
-
-    /** Finds a direct child by display name (case-insensitive). */
-    fun findChild(context: Context, dirUri: Uri, name: String): SafDocument? {
-        return listChildren(context, dirUri).firstOrNull { it.name.equals(name, ignoreCase = true) }
-    }
-
-    private fun queryChildren(context: Context, dirUri: Uri): List<SafDocument>? {
         val documentId = documentIdOf(dirUri) ?: return null
         val childrenUri = try {
             DocumentsContract.buildChildDocumentsUriUsingTree(dirUri, documentId)
@@ -276,19 +209,21 @@ object FolderUtils {
             return null
         }
 
-        val result = ArrayList<SafDocument>()
         val cursor = try {
             context.contentResolver.query(childrenUri, CHILD_PROJECTION, null, null, null)
         } catch (e: Exception) {
             Log.w(TAG, "ContentResolver query failed for $childrenUri", e)
             return null
-        }
-        cursor?.use { c ->
+        } ?: return null
+
+        val result = ArrayList<SafDocument>()
+        cursor.use { c ->
             val idIndex = c.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
             if (idIndex < 0) return null
             val nameIndex = c.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
             val mimeIndex = c.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
             val modifiedIndex = c.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
+            val flagsIndex = c.getColumnIndex(DocumentsContract.Document.COLUMN_FLAGS)
 
             while (c.moveToNext()) {
                 val childId = c.getString(idIndex) ?: continue
@@ -306,18 +241,102 @@ object FolderUtils {
                 } else {
                     0L
                 }
+                val flags = if (flagsIndex >= 0 && !c.isNull(flagsIndex)) c.getInt(flagsIndex) else 0
                 result.add(
                     SafDocument(
                         uri = childUri,
                         name = name,
                         isDirectory = isDirectoryMimeType(mimeType),
-                        lastModified = lastModified
+                        lastModified = lastModified,
+                        canWrite = (flags and DocumentsContract.Document.FLAG_SUPPORTS_WRITE) != 0
                     )
                 )
             }
-        } ?: return null
-
+        }
         return result
+    }
+
+    fun listChildren(context: Context, dirUri: Uri): List<SafDocument> =
+        listChildrenOrNull(context, dirUri).orEmpty()
+
+    fun findChild(context: Context, dirUri: Uri, name: String): SafDocument? =
+        listChildren(context, dirUri).firstOrNull { it.name.equals(name, ignoreCase = true) }
+
+    fun createFile(context: Context, parentDirUri: Uri, mimeType: String, displayName: String): Uri? {
+        return try {
+            DocumentsContract.createDocument(context.contentResolver, parentDirUri, mimeType, displayName)
+        } catch (e: Exception) {
+            Log.w(TAG, "createDocument($displayName) failed", e)
+            null
+        }
+    }
+
+    fun getOrCreateDirectory(context: Context, parentDirUri: Uri, name: String): Uri? {
+        findChild(context, parentDirUri, name)?.takeIf { it.isDirectory }?.let { return it.uri }
+        return createFile(context, parentDirUri, DocumentsContract.Document.MIME_TYPE_DIR, name)
+    }
+
+    fun ensureNomedia(context: Context, dirUri: Uri, existingChildren: List<SafDocument>? = null) {
+        val hasNomedia = existingChildren?.any { it.name.equals(".nomedia", ignoreCase = true) }
+            ?: (findChild(context, dirUri, ".nomedia") != null)
+        if (!hasNomedia) {
+            createFile(context, dirUri, "application/octet-stream", ".nomedia")
+        }
+    }
+
+    fun deleteDocument(context: Context, docUri: Uri): Boolean {
+        try {
+            if (DocumentsContract.deleteDocument(context.contentResolver, docUri)) return true
+        } catch (e: Exception) {
+            Log.w(TAG, "DocumentsContract.deleteDocument failed for $docUri", e)
+        }
+        return try {
+            context.contentResolver.delete(docUri, null, null) > 0
+        } catch (e: Exception) {
+            Log.w(TAG, "ContentResolver.delete failed for $docUri", e)
+            false
+        }
+    }
+
+    fun readText(context: Context, uri: Uri): String? {
+        return context.contentResolver.openInputStream(uri)?.use { stream ->
+            stream.bufferedReader().use { it.readText() }
+        }
+    }
+
+    fun writeText(context: Context, targetUri: Uri, text: String): Boolean =
+        writeBytes(context, targetUri, text.toByteArray(Charsets.UTF_8))
+
+    fun writeBytes(context: Context, targetUri: Uri, bytes: ByteArray): Boolean {
+        for (mode in listOf("wt", "w")) {
+            try {
+                val out = context.contentResolver.openOutputStream(targetUri, mode) ?: continue
+                out.use {
+                    it.write(bytes)
+                    it.flush()
+                }
+                return true
+            } catch (e: Exception) {
+                Log.w(TAG, "openOutputStream($targetUri, \"$mode\") failed: ${e.message}")
+            }
+        }
+        return try {
+            val out = context.contentResolver.openOutputStream(targetUri) ?: return false
+            out.use {
+                it.write(bytes)
+                it.flush()
+            }
+            true
+        } catch (e: Exception) {
+            Log.e(TAG, "openOutputStream($targetUri) failed", e)
+            false
+        }
+    }
+
+    fun readStreamBytes(input: InputStream): ByteArray {
+        val bos = ByteArrayOutputStream()
+        input.copyTo(bos)
+        return bos.toByteArray()
     }
 
     private fun documentIdOf(uri: Uri): String? {
@@ -332,12 +351,8 @@ object FolderUtils {
         }
     }
 
-    /**
-     * SAF requires directories to report [DocumentsContract.Document.MIME_TYPE_DIR],
-     * but some cloud providers (Google Drive) expose their own folder MIME type.
-     */
     private fun isDirectoryMimeType(mimeType: String?): Boolean {
         return mimeType == DocumentsContract.Document.MIME_TYPE_DIR ||
-            mimeType == "application/vnd.google-apps.folder"
+            mimeType == MIME_GOOGLE_DRIVE_FOLDER
     }
 }

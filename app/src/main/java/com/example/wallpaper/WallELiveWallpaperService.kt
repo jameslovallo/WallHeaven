@@ -29,6 +29,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -163,26 +164,16 @@ class WallELiveWallpaperService : WallpaperService() {
 
         private fun observePreferences() {
             serviceScope.launch {
-                preferences.isNsfwModeFlow.collect { nsfw ->
+                combine(
+                    preferences.isNsfwModeFlow,
+                    preferences.sfwFilterFlow,
+                    preferences.nsfwFilterFlow
+                ) { nsfw, sfwFilter, nsfwFilter ->
+                    nsfw to (if (nsfw) nsfwFilter else sfwFilter)
+                }.collect { (nsfw, filters) ->
                     isNsfwMode = nsfw
-                    activeFilters = if (nsfw) preferences.nsfwFilterFlow.first() else preferences.sfwFilterFlow.first()
+                    activeFilters = filters
                     drawFrame()
-                }
-            }
-            serviceScope.launch {
-                preferences.sfwFilterFlow.collect { sfwFilter ->
-                    if (!isNsfwMode) {
-                        activeFilters = sfwFilter
-                        drawFrame()
-                    }
-                }
-            }
-            serviceScope.launch {
-                preferences.nsfwFilterFlow.collect { nsfwFilter ->
-                    if (isNsfwMode) {
-                        activeFilters = nsfwFilter
-                        drawFrame()
-                    }
                 }
             }
             serviceScope.launch {

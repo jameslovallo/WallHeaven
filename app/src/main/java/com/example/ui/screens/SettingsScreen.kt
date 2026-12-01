@@ -5,8 +5,6 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -62,7 +60,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.ui.WallEUIState
 import com.example.ui.WallEViewModel
-import com.example.util.FolderUtils
+import com.example.ui.components.rememberFolderPickerLauncher
 import com.example.wallpaper.WallELiveWallpaperService
 import kotlin.math.roundToInt
 
@@ -104,22 +102,8 @@ fun SettingsScreen(
 
     var intervalExpanded by remember { mutableStateOf(false) }
 
-    // Folder picker launcher. The stock OpenDocumentTree contract only
-    // grants READ, so requesting WRITE persistable access silently throws
-    // and leaves nothing persisted (conversions then fail with
-    // "Cannot open source" after restart). Launch the tree intent
-    // directly with READ + WRITE + PERSISTABLE so both grant and persist
-    // succeed, giving the optimizer read/write access to the folder.
-    val folderPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.StartActivityForResult()
-    ) { result ->
-        if (result.resultCode == android.app.Activity.RESULT_OK) {
-            val uri = result.data?.data
-            if (uri != null) {
-                FolderUtils.persistFolderUriPermission(context, result.data, uri)
-                viewModel.setLocalFolderUri(uri.toString())
-            }
-        }
+    val launchFolderPicker = rememberFolderPickerLauncher { uri ->
+        viewModel.setLocalFolderUri(uri)
     }
 
     Column(
@@ -294,169 +278,74 @@ fun SettingsScreen(
                     )
                 }
 
-                // 1. Brightness Filter Slider
-                val brightnessPercent = (activeFilters.brightness * 100).roundToInt()
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "Brightness",
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Text(
-                            text = "$brightnessPercent%",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                FilterSlider(
+                    label = "Brightness",
+                    value = activeFilters.brightness,
+                    valueRange = 0f..1f,
+                    steps = 19,
+                    snapFactor = 20f,
+                    testTag = "brightness_slider",
+                    onSnap = { snapped ->
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        viewModel.updateFilters(
+                            grayscale = activeFilters.grayscale,
+                            blur = activeFilters.blur,
+                            brightness = snapped,
+                            vignette = activeFilters.vignette
                         )
                     }
-                    Slider(
-                        value = activeFilters.brightness,
-                        onValueChange = { newVal ->
-                            val snapped = (Math.round(newVal * 20f) / 20f).coerceIn(0f, 1f)
-                            if (snapped != activeFilters.brightness) {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                viewModel.updateFilters(
-                                    grayscale = activeFilters.grayscale,
-                                    blur = activeFilters.blur,
-                                    brightness = snapped,
-                                    vignette = activeFilters.vignette
-                                )
-                            }
-                        },
-                        valueRange = 0f..1f,
-                        steps = 19,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("brightness_slider")
-                    )
-                }
-
-                // 2. Grayscale Filter Slider
-                val grayscalePercent = (activeFilters.grayscale * 100).roundToInt()
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "Grayscale",
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Text(
-                            text = "$grayscalePercent%",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                FilterSlider(
+                    label = "Grayscale",
+                    value = activeFilters.grayscale,
+                    valueRange = 0f..1f,
+                    steps = 19,
+                    snapFactor = 20f,
+                    testTag = "grayscale_slider",
+                    onSnap = { snapped ->
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        viewModel.updateFilters(
+                            grayscale = snapped,
+                            blur = activeFilters.blur,
+                            brightness = activeFilters.brightness,
+                            vignette = activeFilters.vignette
                         )
                     }
-                    Slider(
-                        value = activeFilters.grayscale,
-                        onValueChange = { newVal ->
-                            val snapped = (Math.round(newVal * 20f) / 20f).coerceIn(0f, 1f)
-                            if (snapped != activeFilters.grayscale) {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                viewModel.updateFilters(
-                                    grayscale = snapped,
-                                    blur = activeFilters.blur,
-                                    brightness = activeFilters.brightness,
-                                    vignette = activeFilters.vignette
-                                )
-                            }
-                        },
-                        valueRange = 0f..1f,
-                        steps = 19,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("grayscale_slider")
-                    )
-                }
-
-                // 3. Vignette Filter Slider
-                val vignettePercent = (activeFilters.vignette * 100).roundToInt()
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "Vignette",
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Text(
-                            text = "$vignettePercent%",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                FilterSlider(
+                    label = "Vignette",
+                    value = activeFilters.vignette,
+                    valueRange = 0f..1f,
+                    steps = 19,
+                    snapFactor = 20f,
+                    testTag = "vignette_slider",
+                    onSnap = { snapped ->
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        viewModel.updateFilters(
+                            grayscale = activeFilters.grayscale,
+                            blur = activeFilters.blur,
+                            brightness = activeFilters.brightness,
+                            vignette = snapped
                         )
                     }
-                    Slider(
-                        value = activeFilters.vignette,
-                        onValueChange = { newVal ->
-                            val snapped = (Math.round(newVal * 20f) / 20f).coerceIn(0f, 1f)
-                            if (snapped != activeFilters.vignette) {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                viewModel.updateFilters(
-                                    grayscale = activeFilters.grayscale,
-                                    blur = activeFilters.blur,
-                                    brightness = activeFilters.brightness,
-                                    vignette = snapped
-                                )
-                            }
-                        },
-                        valueRange = 0f..1f,
-                        steps = 19,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("vignette_slider")
-                    )
-                }
-
-                // 4. Blur Filter Slider
-                val blurPercent = (activeFilters.blur * 100).roundToInt()
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "Blur",
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Text(
-                            text = "$blurPercent%",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                FilterSlider(
+                    label = "Blur",
+                    value = activeFilters.blur,
+                    valueRange = 0f..0.1f,
+                    steps = 9,
+                    snapFactor = 100f,
+                    testTag = "blur_slider",
+                    onSnap = { snapped ->
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        viewModel.updateFilters(
+                            grayscale = activeFilters.grayscale,
+                            blur = snapped,
+                            brightness = activeFilters.brightness,
+                            vignette = activeFilters.vignette
                         )
                     }
-                    Slider(
-                        value = activeFilters.blur,
-                        onValueChange = { newVal ->
-                            val snapped = (Math.round(newVal * 100f) / 100f).coerceIn(0f, 0.1f)
-                            if (snapped != activeFilters.blur) {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                viewModel.updateFilters(
-                                    grayscale = activeFilters.grayscale,
-                                    blur = snapped,
-                                    brightness = activeFilters.brightness,
-                                    vignette = activeFilters.vignette
-                                )
-                            }
-                        },
-                        valueRange = 0f..0.1f,
-                        steps = 9,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("blur_slider")
-                    )
-                }
+                )
             }
         }
 
@@ -498,17 +387,7 @@ fun SettingsScreen(
                 val folderLabel = uiState.localFolderDisplayName.ifBlank { "Selected Folder" }
 
                 OutlinedButton(
-                    onClick = {
-                        val pickerIntent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
-                            addFlags(
-                                Intent.FLAG_GRANT_READ_URI_PERMISSION or
-                                    Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
-                                    Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or
-                                    Intent.FLAG_GRANT_PREFIX_URI_PERMISSION
-                            )
-                        }
-                        folderPickerLauncher.launch(pickerIntent)
-                    },
+                    onClick = launchFolderPicker,
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(50.dp)
@@ -612,6 +491,54 @@ fun SettingsScreen(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun FilterSlider(
+    label: String,
+    value: Float,
+    valueRange: ClosedFloatingPointRange<Float>,
+    steps: Int,
+    snapFactor: Float,
+    testTag: String,
+    onSnap: (Float) -> Unit
+) {
+    val percent = (value * 100).roundToInt()
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.SemiBold
+            )
+            Text(
+                text = "$percent%",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        Slider(
+            value = value,
+            onValueChange = { newVal ->
+                val snapped = (Math.round(newVal * snapFactor) / snapFactor).coerceIn(
+                    valueRange.start,
+                    valueRange.endInclusive
+                )
+                if (snapped != value) {
+                    onSnap(snapped)
+                }
+            },
+            valueRange = valueRange,
+            steps = steps,
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag(testTag)
+        )
     }
 }
 
