@@ -363,4 +363,25 @@ class ExampleUnitTest {
         assertEquals("", extract(""))
         assertEquals("", extract("   "))
     }
+
+    @Test
+    fun `test extractDisplayPathFromUriString hides opaque cloud provider ids`() {
+        val extract = com.example.util.FolderUtils::extractDisplayPathFromUriString
+        // Google Drive tree ids are not human-readable paths; the UI should
+        // fall back to the folder's display name instead of showing this.
+        assertEquals(
+            "",
+            extract(
+                "content://com.google.android.apps.docs.storage/tree/" +
+                    "acc%3D1%3Bdoc%3Dencoded%3DEJxKV70jmTtCSu5XNdjQYP9PjLaVMWPnZaxprk_FSU60SZNsVy9mLZ8%3D"
+            )
+        )
+        assertEquals(
+            "",
+            extract(
+                "content://com.google.android.apps.docs.storage/tree/" +
+                    "acc=1;doc=encoded=EJxKV70jmTtCSu5XNdjQYP9PjLaVMWPnZaxprk_FSU60SZNsVy9mLZ8="
+            )
+        )
+    }
 }

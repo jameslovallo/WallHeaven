@@ -20,6 +20,8 @@ import com.example.domain.facedetection.FaceDetectorHelper
 import okhttp3.Request
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.delay
@@ -143,6 +145,18 @@ class WallpaperRepository(
         val category: String? = null,
         val url: String? = null,
         val timestamp: Long? = null
+    )
+
+    /** A wallpaper image discovered while scanning the selected folder. */
+    private data class LocalImageFile(
+        val uri: Uri,
+        val purity: String,
+        val lastModified: Long
+    )
+
+    private data class LocalScanResult(
+        val files: Map<String, LocalImageFile>,
+        val listingFailed: Boolean
     )
 
     fun getCachedOffset(id: String): Float? {
@@ -297,16 +311,23 @@ class WallpaperRepository(
                             val folderUri = Uri.parse(folderUriString)
                             val rootDoc = DocumentFile.fromTreeUri(context, folderUri)
                             if (rootDoc != null && rootDoc.exists() && rootDoc.canWrite()) {
-                                val subDirs = listOfNotNull(rootDoc.findFile("sfw"), rootDoc.findFile("nsfw"), rootDoc)
-                                for (dir in subDirs) {
-                                    if (dir.exists() && dir.isDirectory) {
-                                        for (f in dir.listFiles()) {
-                                            val name = f.name ?: continue
-                                            val cleanId = imageIdFromFileName(name) ?: continue
-                                            if (cleanId.equals(id, ignoreCase = true)) {
-                                                f.delete()
-                                            }
-                                        }
+                                val dirUris = listOfNotNull(
+                                    FolderUtils.findChild(context, rootDoc.uri, "sfw")
+                                        ?.takeIf { it.isDirectory }?.uri,
+                                    FolderUtils.findChild(context, rootDoc.uri, "nsfw")
+                                        ?.takeIf { it.isDirectory }?.uri,
+                                    rootDoc.uri
+                                )
+                                for (dirUri in dirUris.distinct()) {
+                                    val match = FolderUtils.listChildren(context, dirUri)
+                                        .firstOrNull {
+                                            !it.isDirectory &&
+                                                imageIdFromFileName(it.name)?.equals(id, ignoreCase = true) == true
+                                        } ?: continue
+                                    try {
+                                        context.contentResolver.delete(match.uri, null, null)
+                                    } catch (e: Exception) {
+                                        Log.w("WallpaperRepo", "Could not delete ${match.uri} for $id", e)
                                     }
                                 }
                                 updateFolderMetadataIndex(rootDoc)
@@ -527,47 +548,55 @@ class WallpaperRepository(
     }
 
     /**
-     * Builds a map of normalized id -> (DocumentFile, purity) across `sfw/`,
-     * `nsfw/`, root, and nested subfolders (up to depth 3), falling back to
-     * direct filesystem traversal when All-Files access is granted.
+     * Builds a map of normalized id -> local file across `sfw/`, `nsfw/`, the
+     * root, and nested subfolders (up to depth 3), falling back to direct
+     * filesystem traversal when All-Files access is granted.
+     *
+     * Uses [FolderUtils.listChildren] so each directory costs a single provider
+     * query instead of one query per property per file (critical for Google
+     * Drive and other cloud SAF providers).
      */
-    private fun buildLocalFileMap(
+    private suspend fun buildLocalFileMap(
         rootDoc: DocumentFile?,
+        rootChildren: List<FolderUtils.SafDocument>? = null,
         directDir: File? = null
-    ): Map<String, Pair<DocumentFile, String>> {
-        val map = mutableMapOf<String, Pair<DocumentFile, String>>()
+    ): LocalScanResult {
+        val map = mutableMapOf<String, LocalImageFile>()
+        var listingFailed = false
 
-        fun walkDoc(dir: DocumentFile, inheritedPurity: String, depth: Int) {
-            val entries = try {
-                dir.listFiles()
-            } catch (e: Exception) {
-                Log.w("WallpaperRepo", "Could not list ${dir.uri} (depth=$depth)", e)
+        suspend fun walkSaf(
+            dirUri: Uri,
+            inheritedPurity: String,
+            depth: Int,
+            preloaded: List<FolderUtils.SafDocument>? = null
+        ) {
+            currentCoroutineContext().ensureActive()
+            val children = preloaded ?: FolderUtils.listChildrenOrNull(context, dirUri)
+            if (children == null) {
+                // A provider hiccup must not be mistaken for "these files were
+                // deleted": remember it so the caller keeps existing rows.
+                listingFailed = true
                 return
             }
-            for (entry in entries) {
-                val name = entry.name ?: continue
+            for (entry in children) {
+                currentCoroutineContext().ensureActive()
+                val name = entry.name
                 if (name.startsWith(".")) continue
                 if (entry.isDirectory) {
                     if (depth < 3) {
-                        val subPurity = when {
-                            name.equals("nsfw", ignoreCase = true) -> "nsfw"
-                            name.equals("sketchy", ignoreCase = true) -> "sketchy"
-                            name.equals("sfw", ignoreCase = true) -> "sfw"
-                            else -> inheritedPurity
-                        }
-                        walkDoc(entry, subPurity, depth + 1)
+                        walkSaf(entry.uri, purityForFolder(name, inheritedPurity), depth + 1)
                     }
                 } else {
                     val id = imageIdFromFileName(name) ?: continue
                     if (!map.containsKey(id)) {
-                        map[id] = entry to inheritedPurity
+                        map[id] = LocalImageFile(entry.uri, inheritedPurity, entry.lastModified)
                     }
                 }
             }
         }
 
         if (rootDoc != null && rootDoc.exists() && rootDoc.canRead()) {
-            walkDoc(rootDoc, "sfw", 0)
+            walkSaf(rootDoc.uri, "sfw", 0, rootChildren)
         }
 
         if (map.isEmpty() && directDir != null && directDir.exists() && directDir.isDirectory && directDir.canRead()) {
@@ -575,6 +604,7 @@ class WallpaperRepository(
                 val entries = try {
                     dir.listFiles() ?: return
                 } catch (_: Exception) {
+                    listingFailed = true
                     return
                 }
                 for (entry in entries) {
@@ -582,18 +612,16 @@ class WallpaperRepository(
                     if (name.startsWith(".")) continue
                     if (entry.isDirectory) {
                         if (depth < 3) {
-                            val subPurity = when {
-                                name.equals("nsfw", ignoreCase = true) -> "nsfw"
-                                name.equals("sketchy", ignoreCase = true) -> "sketchy"
-                                name.equals("sfw", ignoreCase = true) -> "sfw"
-                                else -> inheritedPurity
-                            }
-                            walkFile(entry, subPurity, depth + 1)
+                            walkFile(entry, purityForFolder(name, inheritedPurity), depth + 1)
                         }
                     } else {
                         val id = imageIdFromFileName(name) ?: continue
                         if (!map.containsKey(id)) {
-                            map[id] = DocumentFile.fromFile(entry) to inheritedPurity
+                            map[id] = LocalImageFile(
+                                uri = Uri.fromFile(entry),
+                                purity = inheritedPurity,
+                                lastModified = entry.lastModified()
+                            )
                         }
                     }
                 }
@@ -601,7 +629,14 @@ class WallpaperRepository(
             walkFile(directDir, "sfw", 0)
         }
 
-        return map
+        return LocalScanResult(files = map, listingFailed = listingFailed)
+    }
+
+    private fun purityForFolder(name: String, inheritedPurity: String): String = when {
+        name.equals("nsfw", ignoreCase = true) -> "nsfw"
+        name.equals("sketchy", ignoreCase = true) -> "sketchy"
+        name.equals("sfw", ignoreCase = true) -> "sfw"
+        else -> inheritedPurity
     }
 
     /**
@@ -647,23 +682,41 @@ class WallpaperRepository(
         val folderUriString = preferences.localFolderUriFlow.first()
         if (folderUriString.isBlank()) return@withContext
 
+        // Never compete with an in-flight favorites scan: cloud providers
+        // (Google Drive) serialize requests, and two concurrent scans make the
+        // favorites screen look stuck.
+        if (folderMutex.isLocked) {
+            Log.d("WallpaperRepo", "Skipping startup optimization: folder sync in progress")
+            return@withContext
+        }
+
         try {
             val folderUri = Uri.parse(folderUriString)
             val rootDoc = DocumentFile.fromTreeUri(context, folderUri) ?: return@withContext
             if (!rootDoc.exists() || !rootDoc.canRead()) return@withContext
 
             val optimizedIds = preferences.optimizedWallpaperIdsFlow.first()
+            val rootChildren = FolderUtils.listChildren(context, rootDoc.uri)
             val dirs = listOf(
-                rootDoc.findFile("sfw") to "sfw",
-                rootDoc.findFile("nsfw") to "nsfw",
+                rootChildren.firstOrNull { it.isDirectory && it.name.equals("sfw", ignoreCase = true) }
+                    ?.let { rootDoc.findFile("sfw") } to "sfw",
+                rootChildren.firstOrNull { it.isDirectory && it.name.equals("nsfw", ignoreCase = true) }
+                    ?.let { rootDoc.findFile("nsfw") } to "nsfw",
                 rootDoc to "root"
             )
 
             for ((dir, _) in dirs) {
                 if (dir == null || !dir.exists() || !dir.isDirectory) continue
-                for (file in dir.listFiles()) {
-                    if (file.isDirectory) continue
-                    val name = file.name ?: continue
+                for (entry in FolderUtils.listChildren(context, dir.uri)) {
+                    currentCoroutineContext().ensureActive()
+                    // A favorites reload takes priority over this optional
+                    // background pass; leave the rest for the next launch.
+                    if (folderMutex.isLocked) {
+                        Log.d("WallpaperRepo", "Pausing startup optimization while the folder is being scanned")
+                        return@withContext
+                    }
+                    if (entry.isDirectory) continue
+                    val name = entry.name
                     if (name.equals("index.json", ignoreCase = true)) continue
                     val lower = name.lowercase()
                     // Only consider images that are not already .webp.
@@ -671,11 +724,14 @@ class WallpaperRepository(
                     if (!(lower.endsWith(".jpg") || lower.endsWith(".jpeg") || lower.endsWith(".png"))) continue
 
                     val id = imageIdFromFileName(name) ?: continue
+                    val file = DocumentFile.fromSingleUri(context, entry.uri) ?: continue
                     if (isFileOptimized(file, id, optimizedIds)) continue
 
                     optimizeSingleWallpaperFile(file, id, dir)
                 }
             }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e("WallpaperRepo", "Error optimizing unoptimized wallpaper files on startup", e)
         }
@@ -1156,7 +1212,27 @@ class WallpaperRepository(
                     return@withLock false
                 }
 
-                if (rootDoc != null && rootDoc.canWrite() && rootDoc.findFile(".nomedia") == null) {
+                // One fast listing of the root, reused for the .nomedia check,
+                // index.json discovery, and the file scan below. Repeated
+                // DocumentFile.findFile()/listFiles() calls are what made cloud
+                // folders (Google Drive) take forever to load.
+                val rootUri = rootDoc?.uri
+                val rootListing = if (canReadSaf && rootUri != null) {
+                    FolderUtils.listChildrenOrNull(context, rootUri)
+                } else {
+                    null
+                }
+                if (canReadSaf && rootUri != null && rootListing == null) {
+                    // Transient provider failure: never let an unreadable
+                    // listing look like "the user deleted every wallpaper".
+                    Log.w("WallpaperRepo", "Could not list folder children, keeping existing favorites: $folderUriString")
+                    return@withLock false
+                }
+                val rootChildren = rootListing.orEmpty()
+
+                if (rootDoc != null && canReadSaf && rootDoc.canWrite() &&
+                    rootChildren.none { it.name.equals(".nomedia", ignoreCase = true) }
+                ) {
                     try {
                         rootDoc.createFile("application/octet-stream", ".nomedia")
                     } catch (_: Exception) {
@@ -1167,7 +1243,7 @@ class WallpaperRepository(
                 val indexedByNormId = mutableMapOf<String, IndexedWallpaperEntry>()
                 var foundAnyIndexFile = false
 
-                if (canReadDirect && directDir != null) {
+                if (canReadDirect) {
                     val directCandidates = listOf(
                         File(directDir, "index.json"),
                         File(directDir, "sfw/index.json"),
@@ -1194,40 +1270,44 @@ class WallpaperRepository(
                     }
                 }
 
-                if (canReadSaf && rootDoc != null) {
-                    val safCandidates = mutableListOf<DocumentFile>()
-                    rootDoc.findFile("index.json")?.let { safCandidates.add(it) }
-                    rootDoc.listFiles().firstOrNull { it.name.equals("index.json", ignoreCase = true) }?.let { safCandidates.add(it) }
-                    rootDoc.listFiles()
-                        .filter { it.isDirectory && (it.name.equals("sfw", ignoreCase = true) || it.name.equals("nsfw", ignoreCase = true)) }
+                if (canReadSaf && rootUri != null) {
+                    val safCandidates = mutableListOf<Uri>()
+                    rootChildren
+                        .filter { !it.isDirectory && it.name.equals("index.json", ignoreCase = true) }
+                        .forEach { safCandidates.add(it.uri) }
+                    rootChildren
+                        .filter {
+                            it.isDirectory &&
+                                (it.name.equals("sfw", ignoreCase = true) || it.name.equals("nsfw", ignoreCase = true))
+                        }
                         .forEach { sub ->
-                            sub.findFile("index.json")?.let { safCandidates.add(it) }
-                            sub.listFiles().firstOrNull { it.name.equals("index.json", ignoreCase = true) }?.let { safCandidates.add(it) }
+                            FolderUtils.listChildren(context, sub.uri)
+                                .filter { !it.isDirectory && it.name.equals("index.json", ignoreCase = true) }
+                                .forEach { safCandidates.add(it.uri) }
                         }
 
-                    for (doc in safCandidates.distinctBy { it.uri.toString() }) {
-                        if (doc.exists() && doc.canRead()) {
-                            try {
-                                val jsonString = context.contentResolver.openInputStream(doc.uri)?.use { stream ->
-                                    stream.bufferedReader().use { it.readText() }
-                                }
-                                if (!jsonString.isNullOrBlank()) {
-                                    foundAnyIndexFile = true
-                                    var parsedRoot: JSONObject? = null
-                                    parseIndexJsonText(jsonString, indexedByNormId) { rootJson ->
-                                        parsedRoot = rootJson
-                                    }
-                                    parsedRoot?.let { applyIndexMetadata(it) }
-                                }
-                            } catch (e: Exception) {
-                                Log.e("WallpaperRepo", "Error parsing SAF index.json ${doc.uri}", e)
+                    for (indexUri in safCandidates.distinct()) {
+                        try {
+                            val jsonString = context.contentResolver.openInputStream(indexUri)?.use { stream ->
+                                stream.bufferedReader().use { it.readText() }
                             }
+                            if (!jsonString.isNullOrBlank()) {
+                                foundAnyIndexFile = true
+                                var parsedRoot: JSONObject? = null
+                                parseIndexJsonText(jsonString, indexedByNormId) { rootJson ->
+                                    parsedRoot = rootJson
+                                }
+                                parsedRoot?.let { applyIndexMetadata(it) }
+                            }
+                        } catch (e: Exception) {
+                            Log.e("WallpaperRepo", "Error parsing SAF index.json $indexUri", e)
                         }
                     }
                 }
 
                 // 2. Discover all image files physically present in the folder.
-                val fileMap = buildLocalFileMap(rootDoc, directDir)
+                val scanResult = buildLocalFileMap(rootDoc, rootChildren, directDir)
+                val fileMap = scanResult.files
 
                 // 3. Build surviving favorites list from ALL discovered image files,
                 // preserving sacred offsets from index.json -> existing DB -> cache -> 0.5f.
@@ -1256,13 +1336,13 @@ class WallpaperRepository(
                         ?: 0.5f
                     offsetPuts[normId] = offset
 
-                    val localUri = local.first.uri
+                    val localUri = local.uri
                     val url = entry?.url ?: existing?.url ?: localUri.toString()
-                    val purity = entry?.purity ?: existing?.purity?.takeIf { it.isNotBlank() } ?: local.second
+                    val purity = entry?.purity ?: existing?.purity?.takeIf { it.isNotBlank() } ?: local.purity
                     val category = entry?.category ?: existing?.category?.takeIf { it.isNotBlank() } ?: "all"
                     val timestamp = entry?.timestamp
                         ?: existing?.addedTimestamp
-                        ?: (local.first.lastModified().takeIf { it > 0L } ?: System.currentTimeMillis())
+                        ?: (local.lastModified.takeIf { it > 0L } ?: System.currentTimeMillis())
 
                     val candidate = FavoriteWallpaper(
                         id = normId,
@@ -1290,8 +1370,15 @@ class WallpaperRepository(
                 }
 
                 // Drop DB rows that are not present in the folder anymore.
-                val toDelete = existingById.keys.filter { it !in survivingIds }
-                val removedAny = toDelete.isNotEmpty() || indexedByNormId.keys.any { it !in survivingIds }
+                // If any directory could not be listed, keep rows untouched so
+                // a network hiccup can't wipe the user's library.
+                val toDelete = if (scanResult.listingFailed) {
+                    emptyList()
+                } else {
+                    existingById.keys.filter { it !in survivingIds }
+                }
+                val removedAny = !scanResult.listingFailed &&
+                    (toDelete.isNotEmpty() || indexedByNormId.keys.any { it !in survivingIds })
 
                 favoriteDao.syncFavorites(toUpsert, toDelete)
 
@@ -1306,6 +1393,7 @@ class WallpaperRepository(
 
                 // 4. Keep index.json synchronized if writable and files were added/removed or index was missing.
                 if (rootDoc != null && rootDoc.canWrite() &&
+                    !scanResult.listingFailed &&
                     (removedAny || addedUnindexedFile || (!foundAnyIndexFile && survivingIds.isNotEmpty()))
                 ) {
                     updateFolderMetadataIndex(rootDoc)
@@ -1316,6 +1404,8 @@ class WallpaperRepository(
                 }
                 true
             }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e("WallpaperRepo", "Error syncing and loading from selected folder", e)
             false
@@ -1330,7 +1420,7 @@ class WallpaperRepository(
             val folderUri = Uri.parse(folderUriString)
             val rootDoc = DocumentFile.fromTreeUri(context, folderUri) ?: return@withContext
 
-            if (rootDoc.findFile(".nomedia") == null) {
+            if (FolderUtils.findChild(context, rootDoc.uri, ".nomedia") == null) {
                 try {
                     rootDoc.createFile("application/octet-stream", ".nomedia")
                 } catch (e: Exception) {
@@ -1343,20 +1433,16 @@ class WallpaperRepository(
                 subDir = rootDoc.createDirectory(subfolderName) ?: return@withContext
             }
 
-            if (subDir.findFile(".nomedia") == null) {
+            if (FolderUtils.findChild(context, subDir.uri, ".nomedia") == null) {
                 try {
                     subDir.createFile("application/octet-stream", ".nomedia")
                 } catch (e: Exception) {
                 }
             }
 
-            var targetFile = subDir.listFiles().firstOrNull { f ->
-                if (f.isDirectory) false
-                else {
-                    val fName = f.name ?: return@firstOrNull false
-                    imageIdFromFileName(fName) == fav.id
-                }
-            }
+            var targetFile = FolderUtils.listChildren(context, subDir.uri)
+                .firstOrNull { !it.isDirectory && imageIdFromFileName(it.name) == fav.id }
+                ?.let { DocumentFile.fromSingleUri(context, it.uri) }
             if (targetFile == null) {
                 val isPng = fav.url.endsWith(".png", ignoreCase = true)
                 val extension = if (isPng) ".png" else ".jpg"
@@ -1462,11 +1548,11 @@ class WallpaperRepository(
 
     private suspend fun updateFolderMetadataIndex(rootDoc: DocumentFile) {
         try {
-            var indexFile = rootDoc.findFile("index.json")
-                ?: rootDoc.listFiles().firstOrNull { !it.isDirectory && it.name.equals("index.json", ignoreCase = true) }
-            if (indexFile == null) {
-                indexFile = rootDoc.createFile("application/json", "index.json") ?: return
-            }
+            val indexUri = FolderUtils.findChild(context, rootDoc.uri, "index.json")
+                ?.takeIf { !it.isDirectory }
+                ?.uri
+                ?: rootDoc.createFile("application/json", "index.json")?.uri
+                ?: return
 
             val allFavs = favoriteDao.getAllFavoritesDirect()
             val optimizedIds = preferences.optimizedWallpaperIdsFlow.first()
@@ -1506,7 +1592,7 @@ class WallpaperRepository(
                 put("wallpapers", jsonArray)
             }
 
-            context.contentResolver.openOutputStream(indexFile.uri, "wt")?.use { out ->
+            context.contentResolver.openOutputStream(indexUri, "wt")?.use { out ->
                 OutputStreamWriter(out).use { writer ->
                     writer.write(rootJson.toString(2))
                 }

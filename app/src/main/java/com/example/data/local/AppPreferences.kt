@@ -12,6 +12,7 @@ import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.data.model.ModeFilterSettings
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 
 private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "walle_preferences")
@@ -126,9 +127,13 @@ class AppPreferences(private val context: Context) {
         it[KEY_NSFW_CATEGORY] ?: "people" // Defaults to people for nsfw
     }
 
+    // DataStore re-emits the whole preferences snapshot on every write (crop
+    // offsets, filters, current wallpaper, ...). Without distinctUntilChanged
+    // each of those would restart a full folder scan, which never finishes on
+    // slow cloud providers such as Google Drive.
     val localFolderUriFlow: Flow<String> = context.dataStore.data.map {
         it[KEY_LOCAL_FOLDER_URI] ?: ""
-    }
+    }.distinctUntilChanged()
 
     val currentWallpaperFlow: Flow<CurrentWallpaperInfo> = context.dataStore.data.map {
         val rawTags = it[KEY_CURRENT_TAGS] ?: ""
