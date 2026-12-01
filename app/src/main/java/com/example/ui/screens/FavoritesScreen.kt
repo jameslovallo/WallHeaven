@@ -1,8 +1,5 @@
 package com.example.ui.screens
 
-import android.content.Intent
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -55,7 +52,7 @@ import com.example.data.local.FavoriteWallpaper
 import com.example.ui.WallEUIState
 import com.example.ui.WallEViewModel
 import com.example.ui.components.PositionedWallpaperImage
-import com.example.util.FolderUtils
+import com.example.ui.components.rememberFolderPickerLauncher
 
 @Composable
 fun FavoritesScreen(
@@ -74,28 +71,8 @@ fun FavoritesScreen(
         9f / 20f
     }
 
-    val folderPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.StartActivityForResult()
-    ) { result ->
-        if (result.resultCode == android.app.Activity.RESULT_OK) {
-            val uri = result.data?.data
-            if (uri != null) {
-                FolderUtils.persistFolderUriPermission(context, result.data, uri)
-                viewModel.setLocalFolderUri(uri.toString())
-            }
-        }
-    }
-
-    val launchFolderPicker = {
-        val pickerIntent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
-            addFlags(
-                Intent.FLAG_GRANT_READ_URI_PERMISSION or
-                    Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
-                    Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or
-                    Intent.FLAG_GRANT_PREFIX_URI_PERMISSION
-            )
-        }
-        folderPickerLauncher.launch(pickerIntent)
+    val launchFolderPicker = rememberFolderPickerLauncher { uri ->
+        viewModel.setLocalFolderUri(uri)
     }
 
     Box(

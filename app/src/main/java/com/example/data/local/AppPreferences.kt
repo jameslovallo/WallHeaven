@@ -59,11 +59,6 @@ class AppPreferences(private val context: Context) {
 
         val KEY_IS_SCHEDULE_ENABLED = booleanPreferencesKey("is_schedule_enabled")
         val KEY_IS_SLIDESHOW_PAUSED = booleanPreferencesKey("is_slideshow_paused")
-        val KEY_OPTIMIZED_WALLPAPER_IDS = stringSetPreferencesKey("optimized_wallpaper_ids")
-    }
-
-    val optimizedWallpaperIdsFlow: Flow<Set<String>> = context.dataStore.data.map {
-        it[KEY_OPTIMIZED_WALLPAPER_IDS] ?: emptySet()
     }
 
     val isSlideshowPausedFlow: Flow<Boolean> = context.dataStore.data.map {
@@ -111,9 +106,6 @@ class AppPreferences(private val context: Context) {
     val activeNsfwTagsFlow: Flow<Set<String>> = context.dataStore.data.map {
         it[KEY_ACTIVE_NSFW_TAGS] ?: setOf("model")
     }
-
-    val sfwTagsFlow: Flow<Set<String>> get() = activeSfwTagsFlow
-    val nsfwTagsFlow: Flow<Set<String>> get() = activeNsfwTagsFlow
 
     val nsfwPurityFlow: Flow<String> = context.dataStore.data.map {
         it[KEY_NSFW_PURITY] ?: "both" // "both", "sketchy", "nsfw"
@@ -224,22 +216,6 @@ class AppPreferences(private val context: Context) {
         context.dataStore.edit {
             it[KEY_IS_SLIDESHOW_PAUSED] = paused
             it[KEY_IS_SCHEDULE_ENABLED] = !paused
-        }
-    }
-
-    suspend fun markWallpaperOptimized(id: String) {
-        if (id.isBlank()) return
-        context.dataStore.edit {
-            val current = it[KEY_OPTIMIZED_WALLPAPER_IDS] ?: emptySet()
-            it[KEY_OPTIMIZED_WALLPAPER_IDS] = current + id
-        }
-    }
-
-    suspend fun removeOptimizedWallpaperId(id: String) {
-        if (id.isBlank()) return
-        context.dataStore.edit {
-            val current = it[KEY_OPTIMIZED_WALLPAPER_IDS] ?: emptySet()
-            it[KEY_OPTIMIZED_WALLPAPER_IDS] = current - id
         }
     }
 }

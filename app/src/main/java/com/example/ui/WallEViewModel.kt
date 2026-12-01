@@ -126,38 +126,46 @@ class WallEViewModel(application: Application) : AndroidViewModel(application) {
 
     init {
         viewModelScope.launch {
-            repository.isNsfwMode.collect { nsfw -> _uiState.value = _uiState.value.copy(isNsfwMode = nsfw) }
-        }
-        viewModelScope.launch {
-            repository.currentWallpaper.collect { current ->
+            combine(
+                repository.isNsfwMode,
+                repository.currentWallpaper,
+                repository.sfwFilters,
+                repository.nsfwFilters,
+                repository.apiKey
+            ) { nsfw, current, sfw, nsfwFilter, key ->
+                Tuple5(nsfw, current, sfw, nsfwFilter, key)
+            }.collect { (nsfw, current, sfw, nsfwFilter, key) ->
                 _uiState.value = _uiState.value.copy(
+                    isNsfwMode = nsfw,
                     currentWallpaper = current,
-                    isLoading = if (current.url.isNotBlank()) false else _uiState.value.isLoading
+                    isLoading = if (current.url.isNotBlank()) false else _uiState.value.isLoading,
+                    sfwFilters = sfw,
+                    nsfwFilters = nsfwFilter,
+                    apiKey = key
                 )
             }
         }
+
         viewModelScope.launch {
-            val current = repository.currentWallpaper.first()
-            if (current.url.isBlank()) {
-                _uiState.value = _uiState.value.copy(isLoading = true)
-                val isNsfw = preferences.isNsfwModeFlow.first()
-                val targetTag = if (isNsfw) "model" else "nature"
-                repository.fetchAndApplyInitialWallpaper(isNsfw, targetTag)
-                _uiState.value = _uiState.value.copy(isLoading = false)
+            combine(
+                repository.intervalMinutes,
+                preferences.isScheduleEnabledFlow,
+                preferences.isSlideshowPausedFlow,
+                repository.currentWallpaper.flatMapLatest { repository.isFavorite(it.id) },
+                isNsfwMode.flatMapLatest { repository.getOppositeModeFavoritesCount(it) }
+            ) { interval, scheduleEnabled, paused, isFav, otherCount ->
+                Tuple5(interval, scheduleEnabled, paused, isFav, otherCount)
+            }.collect { (interval, scheduleEnabled, paused, isFav, otherCount) ->
+                _uiState.value = _uiState.value.copy(
+                    intervalMinutes = interval,
+                    isScheduleEnabled = scheduleEnabled,
+                    isSlideshowPaused = paused,
+                    isCurrentFavorite = isFav,
+                    otherModeFavoritesCount = otherCount
+                )
             }
         }
-        viewModelScope.launch {
-            repository.sfwFilters.collect { filters -> _uiState.value = _uiState.value.copy(sfwFilters = filters) }
-        }
-        viewModelScope.launch {
-            repository.nsfwFilters.collect { filters -> _uiState.value = _uiState.value.copy(nsfwFilters = filters) }
-        }
-        viewModelScope.launch {
-            repository.apiKey.collect { key -> _uiState.value = _uiState.value.copy(apiKey = key) }
-        }
-        viewModelScope.launch {
-            repository.intervalMinutes.collect { interval -> _uiState.value = _uiState.value.copy(intervalMinutes = interval) }
-        }
+
         viewModelScope.launch {
             repository.localFolderUri.collect { uri ->
                 _uiState.value = _uiState.value.copy(localFolderUri = uri)
@@ -168,50 +176,31 @@ class WallEViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         viewModelScope.launch {
-            preferences.isScheduleEnabledFlow.collect { enabled ->
-                _uiState.value = _uiState.value.copy(isScheduleEnabled = enabled)
+            if (repository.currentWallpaper.first().url.isBlank()) {
+                _uiState.value = _uiState.value.copy(isLoading = true)
+                repository.ensureInitialWallpaperLoaded()
+                _uiState.value = _uiState.value.copy(isLoading = false)
             }
-        }
-
-        viewModelScope.launch {
-            preferences.isSlideshowPausedFlow.collect { paused ->
-                _uiState.value = _uiState.value.copy(isSlideshowPaused = paused)
-            }
-        }
-
-        // Keep current favorite status in sync
-        viewModelScope.launch {
-            repository.currentWallpaper.flatMapLatest { current ->
-                repository.isFavorite(current.id)
-            }.collect { isFav ->
-                _uiState.value = _uiState.value.copy(isCurrentFavorite = isFav)
-            }
-        }
-
-        // Track opposite-mode favorites count so empty-state messaging stays accurate
-        viewModelScope.launch {
-            isNsfwMode.flatMapLatest { nsfw ->
-                repository.getOppositeModeFavoritesCount(nsfw)
-            }.collect { count ->
-                _uiState.value = _uiState.value.copy(otherModeFavoritesCount = count)
-            }
-        }
-
-        // Initial search for Discover grid
-        viewModelScope.launch {
             val isNsfw = preferences.isNsfwModeFlow.first()
             val initialCat = if (isNsfw) "people" else "all"
-            val initialPurity = "both"
             val initialQuery = if (isNsfw) "model" else "nature"
             _uiState.value = _uiState.value.copy(
                 isNsfwMode = isNsfw,
                 discoverCategory = initialCat,
-                discoverPurity = initialPurity,
+                discoverPurity = "both",
                 discoverQuery = initialQuery
             )
             performSearch(initialQuery)
         }
     }
+
+    private data class Tuple5<A, B, C, D, E>(
+        val first: A,
+        val second: B,
+        val third: C,
+        val fourth: D,
+        val fifth: E
+    )
 
     fun onSearchQueryChange(query: String) {
         _uiState.value = _uiState.value.copy(discoverQuery = query)
