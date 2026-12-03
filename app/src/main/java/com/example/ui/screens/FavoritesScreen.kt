@@ -18,20 +18,15 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
@@ -44,7 +39,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -61,7 +55,6 @@ fun FavoritesScreen(
     viewModel: WallEViewModel,
     uiState: WallEUIState,
     onOpenNowPlaying: () -> Unit,
-    onFindSimilar: (String) -> Unit = { viewModel.searchSimilar(it) },
     modifier: Modifier = Modifier
 ) {
     val favorites by viewModel.favorites.collectAsState()
@@ -297,13 +290,9 @@ fun FavoritesScreen(
                         deviceAspect = deviceAspect,
                         cachedThumbnail = viewModel::cachedFavoriteThumbnail,
                         prepareThumbnail = viewModel::prepareFavoriteThumbnail,
-                        onDeleteClick = { viewModel.deleteFavorite(fav.id) },
                         onItemClick = {
                             viewModel.applyFavoriteAsCurrent(fav)
                             onOpenNowPlaying()
-                        },
-                        onFindSimilar = {
-                            onFindSimilar(fav.id)
                         }
                     )
                 }
@@ -316,9 +305,7 @@ fun FavoritesScreen(
 fun FavoriteCard(
     favorite: FavoriteWallpaper,
     deviceAspect: Float,
-    onDeleteClick: () -> Unit,
     onItemClick: () -> Unit,
-    onFindSimilar: () -> Unit,
     cachedThumbnail: (FavoriteWallpaper) -> String? = { null },
     prepareThumbnail: suspend (FavoriteWallpaper) -> String? = { null }
 ) {
@@ -374,41 +361,5 @@ fun FavoriteCard(
             horizontalOffset = effectiveOffset,
             modifier = Modifier.fillMaxSize()
         )
-
-        // Bottom-Left: Find similar in Discover
-        IconButton(
-            onClick = onFindSimilar,
-            modifier = Modifier
-                .align(Alignment.BottomStart)
-                .padding(6.dp)
-                .size(34.dp)
-                .background(Color.Black.copy(alpha = 0.55f), CircleShape)
-                .testTag("fav_find_similar_${favorite.id}"),
-            colors = IconButtonDefaults.iconButtonColors(contentColor = Color.White)
-        ) {
-            Icon(
-                imageVector = Icons.Default.Search,
-                contentDescription = "Find Similar in Discover",
-                modifier = Modifier.size(18.dp)
-            )
-        }
-
-        // Bottom-Right: Remove favorite (filled heart — already a favorite)
-        IconButton(
-            onClick = onDeleteClick,
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .padding(6.dp)
-                .size(34.dp)
-                .background(Color.Black.copy(alpha = 0.55f), CircleShape)
-                .testTag("fav_delete_button_${favorite.id}"),
-            colors = IconButtonDefaults.iconButtonColors(contentColor = Color.White)
-        ) {
-            Icon(
-                imageVector = Icons.Default.Favorite,
-                contentDescription = "Remove Favorite",
-                modifier = Modifier.size(18.dp)
-            )
-        }
     }
 }
