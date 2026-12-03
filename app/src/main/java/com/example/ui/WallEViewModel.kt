@@ -468,6 +468,12 @@ class WallEViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun cachedFavoriteThumbnail(favorite: FavoriteWallpaper): String? =
+        repository.cachedFavoriteThumbnailSource(favorite)
+
+    suspend fun prepareFavoriteThumbnail(favorite: FavoriteWallpaper): String? =
+        repository.prepareFavoriteThumbnailSource(favorite)
+
     fun applyFavoriteAsCurrent(fav: FavoriteWallpaper) {
         viewModelScope.launch {
             // Tapping a favorite applies it as the current wallpaper and disables the schedule until re-enabled

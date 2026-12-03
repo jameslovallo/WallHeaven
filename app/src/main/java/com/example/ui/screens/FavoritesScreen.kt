@@ -39,6 +39,8 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -276,7 +278,9 @@ fun FavoritesScreen(
             }
         } else {
             LazyVerticalGrid(
-                columns = GridCells.Adaptive(minSize = 160.dp),
+                // Fixed 3 columns guarantees the requested minimum on phones
+                // instead of Adaptive collapsing to 2 on narrow screens.
+                columns = GridCells.Fixed(3),
                 contentPadding = PaddingValues(12.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -291,6 +295,8 @@ fun FavoritesScreen(
                     FavoriteCard(
                         favorite = fav,
                         deviceAspect = deviceAspect,
+                        cachedThumbnail = viewModel::cachedFavoriteThumbnail,
+                        prepareThumbnail = viewModel::prepareFavoriteThumbnail,
                         onDeleteClick = { viewModel.deleteFavorite(fav.id) },
                         onItemClick = {
                             viewModel.applyFavoriteAsCurrent(fav)
@@ -312,10 +318,41 @@ fun FavoriteCard(
     deviceAspect: Float,
     onDeleteClick: () -> Unit,
     onItemClick: () -> Unit,
-    onFindSimilar: () -> Unit
+    onFindSimilar: () -> Unit,
+    cachedThumbnail: (FavoriteWallpaper) -> String? = { null },
+    prepareThumbnail: suspend (FavoriteWallpaper) -> String? = { null }
 ) {
     val effectiveOffset = if (favorite.horizontalOffset in 0f..1f) favorite.horizontalOffset else 0.5f
-    val imageUrl = favorite.localFilePath?.ifBlank { null } ?: favorite.url
+    val localFilePath = favorite.localFilePath?.takeIf { it.isNotBlank() }
+    val localContentSource = when {
+        localFilePath?.startsWith("content://") == true -> localFilePath
+        favorite.thumbUrl.startsWith("content://") -> favorite.thumbUrl
+        else -> null
+    }
+    val needsLocalThumbnail = localContentSource != null
+    // Small provider thumbnails are ideal for grid cards. Local SAF images are
+    // handled by the disk-backed ThumbnailCache instead of decoding the original.
+    val remoteThumbnail = favorite.thumbUrl
+        .takeIf { it.isNotBlank() && !it.startsWith("content://") && it != localFilePath }
+
+    val initialImageUrl = remember(favorite.id, localFilePath, remoteThumbnail) {
+        when {
+            needsLocalThumbnail -> cachedThumbnail(favorite).orEmpty()
+            remoteThumbnail != null -> remoteThumbnail
+            else -> favorite.url
+        }
+    }
+    val imageUrl by produceState(
+        initialValue = initialImageUrl,
+        favorite.id,
+        localFilePath,
+        remoteThumbnail
+    ) {
+        if (needsLocalThumbnail) {
+            val prepared = prepareThumbnail(favorite)
+            value = prepared ?: localContentSource ?: favorite.url
+        }
+    }
 
     Box(
         modifier = Modifier
@@ -326,10 +363,14 @@ fun FavoriteCard(
             .clickable { onItemClick() }
             .testTag("favorite_card_${favorite.id}")
     ) {
-        // Whole image only (no generated thumbnails).
+        // Grid-sized thumbnail (cache-backed for local SAF images) instead of
+        // decoding the full-resolution original for every card.
         PositionedWallpaperImage(
             url = imageUrl,
-            fallbackUrl = favorite.url,
+            // Don't fall back to the full-resolution SAF image while its
+            // thumbnail is still being generated; that would duplicate the
+            // slow provider read the cache is meant to avoid.
+            fallbackUrl = if (needsLocalThumbnail && imageUrl.isBlank()) null else favorite.url,
             horizontalOffset = effectiveOffset,
             modifier = Modifier.fillMaxSize()
         )
@@ -339,8 +380,8 @@ fun FavoriteCard(
             onClick = onFindSimilar,
             modifier = Modifier
                 .align(Alignment.BottomStart)
-                .padding(8.dp)
-                .size(40.dp)
+                .padding(6.dp)
+                .size(34.dp)
                 .background(Color.Black.copy(alpha = 0.55f), CircleShape)
                 .testTag("fav_find_similar_${favorite.id}"),
             colors = IconButtonDefaults.iconButtonColors(contentColor = Color.White)
@@ -348,7 +389,7 @@ fun FavoriteCard(
             Icon(
                 imageVector = Icons.Default.Search,
                 contentDescription = "Find Similar in Discover",
-                modifier = Modifier.size(20.dp)
+                modifier = Modifier.size(18.dp)
             )
         }
 
@@ -357,8 +398,8 @@ fun FavoriteCard(
             onClick = onDeleteClick,
             modifier = Modifier
                 .align(Alignment.BottomEnd)
-                .padding(8.dp)
-                .size(40.dp)
+                .padding(6.dp)
+                .size(34.dp)
                 .background(Color.Black.copy(alpha = 0.55f), CircleShape)
                 .testTag("fav_delete_button_${favorite.id}"),
             colors = IconButtonDefaults.iconButtonColors(contentColor = Color.White)
@@ -366,7 +407,7 @@ fun FavoriteCard(
             Icon(
                 imageVector = Icons.Default.Favorite,
                 contentDescription = "Remove Favorite",
-                modifier = Modifier.size(20.dp)
+                modifier = Modifier.size(18.dp)
             )
         }
     }

@@ -149,13 +149,13 @@ fun PositionedWallpaperImage(
         if (activeUrl.isNotBlank()) {
             // Remembered so every drag frame reuses the same request object
             // instead of rebuilding (and re-dispatching) a new ImageRequest.
-            // Subsampled to grid/modal size (still the whole image — just
-            // decoded at display size, not full 4K) and no crossfade so
-            // large libraries don't pay fade animations per card.
+            // No explicit size: AsyncImage applies this composable's measured
+            // constraints, so grid cards decode at card size instead of the
+            // old fixed 720x1280 (which blew up memory and GC while scrolling).
+            // No crossfade so large libraries don't pay fade animations per card.
             val request = remember(activeUrl) {
                 ImageRequest.Builder(context)
                     .data(activeUrl)
-                    .size(720, 1280)
                     .crossfade(false)
                     .memoryCachePolicy(CachePolicy.ENABLED)
                     .diskCachePolicy(CachePolicy.ENABLED)
