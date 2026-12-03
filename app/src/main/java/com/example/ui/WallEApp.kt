@@ -213,11 +213,7 @@ fun WallEApp(
                     0 -> FavoritesScreen(
                         viewModel = viewModel,
                         uiState = uiState,
-                        onOpenNowPlaying = { showCurrentFavoriteModal = true },
-                        onFindSimilar = { wallpaperId ->
-                            selectedTabIndex = 1
-                            viewModel.searchSimilar(wallpaperId)
-                        }
+                        onOpenNowPlaying = { showCurrentFavoriteModal = true }
                     )
                     1 -> DiscoverScreen(
                         viewModel = viewModel,
