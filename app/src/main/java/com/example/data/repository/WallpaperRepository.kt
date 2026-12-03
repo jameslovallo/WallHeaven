@@ -19,6 +19,7 @@ import com.example.data.model.WallhavenSearchResult
 import com.example.data.model.Wallpaper
 import com.example.domain.facedetection.FaceDetectorHelper
 import com.example.util.FolderUtils
+import com.example.util.ThumbnailCache
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -40,6 +41,7 @@ class WallpaperRepository(
     private val apiService = NetworkClient.apiService
     private val favoriteDao = database.favoriteDao()
     private val imageLoader = Coil.imageLoader(context)
+    private val thumbnailCache = ThumbnailCache(context, imageLoader)
     private val memoryOffsetCache = ConcurrentHashMap<String, Float>()
     private val folderSyncManager = FolderSyncManager(context, favoriteDao, preferences)
     private val repoScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -126,6 +128,33 @@ class WallpaperRepository(
     fun getFavorites(isNsfw: Boolean): Flow<List<FavoriteWallpaper>> =
         favoriteDao.getFavoritesByPurities(puritiesForMode(isNsfw))
 
+    /**
+     * Synchronous lookup for an already-generated local thumbnail. Used as the
+     * initial value in the favorites grid so cached cards render without a flash.
+     */
+    fun cachedFavoriteThumbnailSource(favorite: FavoriteWallpaper): String? {
+        val source = localContentSource(favorite) ?: return null
+        return thumbnailCache.cachedFile(favorite.id, source)?.let { Uri.fromFile(it).toString() }
+    }
+
+    /**
+     * Generates (or returns) the local thumbnail for a SAF-backed favorite.
+     * Returns null for remote favorites, which should keep using their own thumb URL.
+     */
+    suspend fun prepareFavoriteThumbnailSource(favorite: FavoriteWallpaper): String? {
+        val source = localContentSource(favorite) ?: return null
+        return thumbnailCache.get(favorite.id, source)?.let { Uri.fromFile(it).toString() }
+    }
+
+    private fun localContentSource(favorite: FavoriteWallpaper): String? {
+        favorite.localFilePath
+            ?.takeIf { it.startsWith("content://") }
+            ?.let { return it }
+        // Re-added current wallpapers can carry a SAF URI in thumbUrl without
+        // a localFilePath yet; cache those the same way.
+        return favorite.thumbUrl.takeIf { it.startsWith("content://") }
+    }
+
     fun getOppositeModeFavoritesCount(isNsfw: Boolean): Flow<Int> =
         favoriteDao.getFavoritesCountByPurities(puritiesForMode(!isNsfw))
 
@@ -152,7 +181,7 @@ class WallpaperRepository(
             val fav = FavoriteWallpaper(
                 id = id,
                 url = url,
-                thumbUrl = url,
+                thumbUrl = thumbUrl.ifBlank { url },
                 purity = purity,
                 category = category,
                 horizontalOffset = effectiveOffset,
