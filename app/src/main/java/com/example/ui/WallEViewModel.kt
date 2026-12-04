@@ -468,25 +468,11 @@ class WallEViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun cachedFavoriteThumbnail(
-        favorite: FavoriteWallpaper,
-        aspectRatio: Float,
-        horizontalOffset: Float
-    ): String? = repository.cachedFavoriteThumbnailSource(
-        favorite,
-        aspectRatio,
-        horizontalOffset
-    )
+    fun cachedFavoriteThumbnail(favorite: FavoriteWallpaper): String? =
+        repository.cachedFavoriteThumbnailSource(favorite)
 
-    suspend fun prepareFavoriteThumbnail(
-        favorite: FavoriteWallpaper,
-        aspectRatio: Float,
-        horizontalOffset: Float
-    ): String? = repository.prepareFavoriteThumbnailSource(
-        favorite,
-        aspectRatio,
-        horizontalOffset
-    )
+    suspend fun prepareFavoriteThumbnail(favorite: FavoriteWallpaper): String? =
+        repository.prepareFavoriteThumbnailSource(favorite)
 
     fun applyFavoriteAsCurrent(fav: FavoriteWallpaper) {
         viewModelScope.launch {
