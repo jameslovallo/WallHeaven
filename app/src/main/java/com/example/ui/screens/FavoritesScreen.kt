@@ -306,8 +306,8 @@ fun FavoriteCard(
     favorite: FavoriteWallpaper,
     deviceAspect: Float,
     onItemClick: () -> Unit,
-    cachedThumbnail: (FavoriteWallpaper, Float, Float) -> String? = { _, _, _ -> null },
-    prepareThumbnail: suspend (FavoriteWallpaper, Float, Float) -> String? = { _, _, _ -> null }
+    cachedThumbnail: (FavoriteWallpaper) -> String? = { null },
+    prepareThumbnail: suspend (FavoriteWallpaper) -> String? = { null }
 ) {
     val effectiveOffset = if (favorite.horizontalOffset in 0f..1f) favorite.horizontalOffset else 0.5f
     val localFilePath = favorite.localFilePath?.takeIf { it.isNotBlank() }
@@ -318,21 +318,18 @@ fun FavoriteCard(
     }
     val needsLocalThumbnail = localContentSource != null
     // Remote favorites can use their small thumbnail URL directly. Local SAF
-    // images go through the disk-backed ThumbnailCache, which generates a
-    // portrait crop matching this card's aspect ratio and offset.
+    // images go through the disk-backed ThumbnailCache, which stores the full
+    // frame so the card applies the exact same crop/alignment as the preview.
     val remoteThumbnail = favorite.thumbUrl
         .takeIf { it.isNotBlank() && !it.startsWith("content://") && it != localFilePath }
 
     val initialImageUrl = remember(
         favorite.id,
         localFilePath,
-        remoteThumbnail,
-        deviceAspect,
-        effectiveOffset
+        remoteThumbnail
     ) {
         when {
-            needsLocalThumbnail ->
-                cachedThumbnail(favorite, deviceAspect, effectiveOffset).orEmpty()
+            needsLocalThumbnail -> cachedThumbnail(favorite).orEmpty()
             remoteThumbnail != null -> remoteThumbnail
             else -> favorite.url
         }
@@ -341,18 +338,13 @@ fun FavoriteCard(
         initialValue = initialImageUrl,
         favorite.id,
         localFilePath,
-        remoteThumbnail,
-        deviceAspect,
-        effectiveOffset
+        remoteThumbnail
     ) {
         if (needsLocalThumbnail) {
-            val prepared = prepareThumbnail(favorite, deviceAspect, effectiveOffset)
+            val prepared = prepareThumbnail(favorite)
             value = prepared ?: localContentSource ?: favorite.url
         }
     }
-    // Cached local thumbnails are already cropped to this card's aspect ratio
-    // and offset, so don't apply the positioning twice.
-    val thumbnailIsPositioned = needsLocalThumbnail && imageUrl.startsWith("file://")
 
     Box(
         modifier = Modifier
@@ -371,7 +363,7 @@ fun FavoriteCard(
             // thumbnail is still being generated; that would duplicate the
             // slow provider read the cache is meant to avoid.
             fallbackUrl = if (needsLocalThumbnail && imageUrl.isBlank()) null else favorite.url,
-            horizontalOffset = if (thumbnailIsPositioned) 0.5f else effectiveOffset,
+            horizontalOffset = effectiveOffset,
             modifier = Modifier.fillMaxSize()
         )
     }
