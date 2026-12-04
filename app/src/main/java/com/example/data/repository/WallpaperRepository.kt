@@ -132,18 +132,36 @@ class WallpaperRepository(
      * Synchronous lookup for an already-generated local thumbnail. Used as the
      * initial value in the favorites grid so cached cards render without a flash.
      */
-    fun cachedFavoriteThumbnailSource(favorite: FavoriteWallpaper): String? {
+    fun cachedFavoriteThumbnailSource(
+        favorite: FavoriteWallpaper,
+        aspectRatio: Float,
+        horizontalOffset: Float
+    ): String? {
         val source = localContentSource(favorite) ?: return null
-        return thumbnailCache.cachedFile(favorite.id, source)?.let { Uri.fromFile(it).toString() }
+        return thumbnailCache.cachedFile(
+            favorite.id,
+            source,
+            aspectRatio,
+            horizontalOffset
+        )?.let { Uri.fromFile(it).toString() }
     }
 
     /**
      * Generates (or returns) the local thumbnail for a SAF-backed favorite.
      * Returns null for remote favorites, which should keep using their own thumb URL.
      */
-    suspend fun prepareFavoriteThumbnailSource(favorite: FavoriteWallpaper): String? {
+    suspend fun prepareFavoriteThumbnailSource(
+        favorite: FavoriteWallpaper,
+        aspectRatio: Float,
+        horizontalOffset: Float
+    ): String? {
         val source = localContentSource(favorite) ?: return null
-        return thumbnailCache.get(favorite.id, source)?.let { Uri.fromFile(it).toString() }
+        return thumbnailCache.get(
+            favorite.id,
+            source,
+            aspectRatio,
+            horizontalOffset
+        )?.let { Uri.fromFile(it).toString() }
     }
 
     private fun localContentSource(favorite: FavoriteWallpaper): String? {

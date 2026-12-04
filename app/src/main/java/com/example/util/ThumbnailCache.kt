@@ -34,16 +34,18 @@ import kotlin.math.roundToInt
  * cloud-backed Google Drive/OneDrive documents) re-opens and re-decodes the full image.
  * Grid cards would therefore re-download large originals on every scroll.
  *
- * This cache asks the document provider for a thumbnail when it can
- * ([android.content.ContentResolver.loadThumbnail]), otherwise decodes a small
- * version through Coil once, and stores the result as a WebP file. Subsequent card
- * loads read the tiny local file instead of touching the provider.
+ * Thumbnails are pre-cropped to the grid card's aspect ratio and horizontal offset, so
+ * the cached file is exactly the portrait crop the card needs. This keeps landscape
+ * originals sharp (instead of being squeezed into a portrait card at display time) and
+ * lets each card show the same alignment as the Now Playing preview.
  */
 class ThumbnailCache(
     private val context: Context,
     private val imageLoader: ImageLoader,
     private val maxWidthPx: Int = 640,
     private val maxHeightPx: Int = 1280,
+    private val decodeLongEdgePx: Int = 1600,
+    private val minProviderCropWidthPx: Int = 384,
     private val maxCacheBytes: Long = 96L * 1024L * 1024L
 ) {
     private val directory = File(context.cacheDir, DIR_NAME).apply { mkdirs() }
@@ -53,22 +55,36 @@ class ThumbnailCache(
     private val writeCounter = AtomicInteger()
 
     /** Returns the cached thumbnail if it is already on disk. Never blocks on generation. */
-    fun cachedFile(id: String, source: String): File? =
-        fileFor(id, source)?.takeIf { it.isFile && it.length() > 0L }
+    fun cachedFile(
+        id: String,
+        source: String,
+        aspectRatio: Float,
+        horizontalOffset: Float
+    ): File? = fileFor(id, source, aspectRatio, horizontalOffset)
+        ?.takeIf { it.isFile && it.length() > 0L }
 
     /**
-     * Returns a cached thumbnail for [source], generating and persisting it on first use.
-     * Concurrent calls for the same [id]/[source] share a single generation job.
+     * Returns a cached portrait thumbnail for [source], generating and persisting it on
+     * first use. [aspectRatio] is width / height of the card, and [horizontalOffset]
+     * (0 = left, 1 = right) selects the visible crop window.
+     *
+     * Concurrent calls for the same inputs share a single generation job.
      */
-    suspend fun get(id: String, source: String): File? {
+    suspend fun get(
+        id: String,
+        source: String,
+        aspectRatio: Float,
+        horizontalOffset: Float
+    ): File? {
         if (id.isBlank() || source.isBlank()) return null
-        cachedFile(id, source)?.let { return it }
+        cachedFile(id, source, aspectRatio, horizontalOffset)?.let { return it }
 
-        val cacheKey = cacheKey(id, source)
+        val cacheKey = cacheKey(id, source, aspectRatio, horizontalOffset)
         val deferred = inFlight.computeIfAbsent(cacheKey) { key ->
             scope.async {
                 try {
-                    cachedFile(id, source) ?: generate(source, key)
+                    cachedFile(id, source, aspectRatio, horizontalOffset)
+                        ?: generate(source, key, aspectRatio, horizontalOffset)
                 } finally {
                     inFlight.remove(key)
                 }
@@ -87,16 +103,25 @@ class ThumbnailCache(
         }
     }
 
-    private suspend fun generate(source: String, cacheKey: String): File? {
+    private suspend fun generate(
+        source: String,
+        cacheKey: String,
+        aspectRatio: Float,
+        horizontalOffset: Float
+    ): File? {
         val target = File(directory, "$cacheKey.webp")
         if (target.isFile && target.length() > 0L) return target
 
         generationLimiter.withPermit {
             if (target.isFile && target.length() > 0L) return target
 
-            val loaded = loadProviderThumbnail(source) ?: decodeWithCoil(source)
+            val aspect = normalizeAspect(aspectRatio)
+            val offset = horizontalOffset.coerceIn(0f, 1f)
+            val (outWidth, outHeight) = outputSize(aspect)
+
+            val loaded = loadProviderThumbnail(source, aspect) ?: decodeWithCoil(source)
             ?: return null
-            val bitmap = constrainSize(loaded)
+            val bitmap = prepareBitmap(loaded, aspect, offset, outWidth, outHeight)
 
             return try {
                 val temp = File(directory, "$cacheKey.tmp")
@@ -118,17 +143,19 @@ class ThumbnailCache(
 
     /**
      * Asks the document provider for a thumbnail. For cloud providers this can avoid
-     * downloading the full-resolution document entirely.
+     * downloading the full-resolution document entirely, but only if the provider
+     * returned enough pixels for the cropped portrait card.
      */
-    private fun loadProviderThumbnail(source: String): Bitmap? {
+    private fun loadProviderThumbnail(source: String, targetAspect: Float): Bitmap? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
         if (!source.startsWith("content://")) return null
         return try {
-            context.contentResolver.loadThumbnail(
+            val bitmap = context.contentResolver.loadThumbnail(
                 Uri.parse(source),
-                Size(maxWidthPx, maxHeightPx),
+                Size(decodeLongEdgePx, decodeLongEdgePx),
                 null
             )
+            if (croppedWidth(bitmap, targetAspect) >= minProviderCropWidthPx) bitmap else null
         } catch (e: Exception) {
             // Not all providers implement thumbnails; fall back to decoding the source.
             null
@@ -139,7 +166,7 @@ class ThumbnailCache(
         return try {
             val request = ImageRequest.Builder(context)
                 .data(source)
-                .size(maxWidthPx, maxHeightPx)
+                .size(decodeLongEdgePx, decodeLongEdgePx)
                 .scale(Scale.FIT)
                 .allowHardware(false)
                 // This is a one-off decode used only to fill the file cache; keep it
@@ -157,38 +184,109 @@ class ThumbnailCache(
         }
     }
 
-    private fun constrainSize(bitmap: Bitmap): Bitmap {
+    private fun prepareBitmap(
+        bitmap: Bitmap,
+        targetAspect: Float,
+        horizontalOffset: Float,
+        outWidth: Int,
+        outHeight: Int
+    ): Bitmap {
         // Document providers may return hardware bitmaps, which cannot be
         // compressed to WebP. Copy those to software memory first.
-        val source = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+        val software = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
             bitmap.config == Bitmap.Config.HARDWARE
         ) {
             bitmap.copy(Bitmap.Config.ARGB_8888, false) ?: bitmap
         } else {
             bitmap
         }
-        val width = source.width
-        val height = source.height
-        if (width <= 0 || height <= 0) return source
-        val scale = minOf(
-            maxWidthPx.toFloat() / width,
-            maxHeightPx.toFloat() / height,
-            1f
-        )
-        if (scale >= 1f) return source
-        val targetWidth = (width * scale).roundToInt().coerceAtLeast(1)
-        val targetHeight = (height * scale).roundToInt().coerceAtLeast(1)
-        return Bitmap.createScaledBitmap(source, targetWidth, targetHeight, true)
+        val cropped = cropToAspect(software, targetAspect, horizontalOffset)
+        if (cropped.width == outWidth && cropped.height == outHeight) return cropped
+        return Bitmap.createScaledBitmap(cropped, outWidth, outHeight, true)
     }
 
-    private fun fileFor(id: String, source: String): File? {
+    private fun cropToAspect(
+        bitmap: Bitmap,
+        targetAspect: Float,
+        horizontalOffset: Float
+    ): Bitmap {
+        val width = bitmap.width
+        val height = bitmap.height
+        if (width <= 0 || height <= 0) return bitmap
+
+        val sourceAspect = width.toFloat() / height.toFloat()
+        val cropWidth: Int
+        val cropHeight: Int
+        if (sourceAspect > targetAspect) {
+            // Wider than the card: keep full height and crop horizontally.
+            cropHeight = height
+            cropWidth = (height * targetAspect).roundToInt().coerceIn(1, width)
+        } else {
+            // Taller/narrower than the card: keep full width and center vertically.
+            cropWidth = width
+            cropHeight = (width / targetAspect).roundToInt().coerceIn(1, height)
+        }
+
+        if (cropWidth == width && cropHeight == height) return bitmap
+
+        val left = ((width - cropWidth) * horizontalOffset.coerceIn(0f, 1f))
+            .roundToInt()
+            .coerceIn(0, width - cropWidth)
+        val top = ((height - cropHeight) / 2f)
+            .roundToInt()
+            .coerceIn(0, height - cropHeight)
+        return Bitmap.createBitmap(bitmap, left, top, cropWidth, cropHeight)
+    }
+
+    /** Width of the crop window that [bitmap] would supply for [targetAspect]. */
+    private fun croppedWidth(bitmap: Bitmap, targetAspect: Float): Int {
+        val width = bitmap.width
+        val height = bitmap.height
+        if (width <= 0 || height <= 0) return 0
+        return if (width.toFloat() / height.toFloat() > targetAspect) {
+            (height * targetAspect).roundToInt().coerceIn(1, width)
+        } else {
+            width
+        }
+    }
+
+    private fun outputSize(aspect: Float): Pair<Int, Int> {
+        var width = maxWidthPx
+        var height = (width / aspect).roundToInt().coerceAtLeast(1)
+        if (height > maxHeightPx) {
+            height = maxHeightPx
+            width = (height * aspect).roundToInt().coerceAtLeast(1)
+        }
+        return width.coerceIn(1, maxWidthPx) to height.coerceIn(1, maxHeightPx)
+    }
+
+    private fun normalizeAspect(aspectRatio: Float): Float =
+        if (aspectRatio.isFinite() && aspectRatio > 0f) {
+            aspectRatio.coerceIn(0.15f, 5f)
+        } else {
+            DEFAULT_ASPECT
+        }
+
+    private fun fileFor(
+        id: String,
+        source: String,
+        aspectRatio: Float,
+        horizontalOffset: Float
+    ): File? {
         if (id.isBlank() || source.isBlank()) return null
-        return File(directory, "${cacheKey(id, source)}.webp")
+        return File(directory, "${cacheKey(id, source, aspectRatio, horizontalOffset)}.webp")
     }
 
-    private fun cacheKey(id: String, source: String): String {
+    private fun cacheKey(
+        id: String,
+        source: String,
+        aspectRatio: Float,
+        horizontalOffset: Float
+    ): String {
+        val aspectKey = (normalizeAspect(aspectRatio) * 10_000f).roundToInt()
+        val offsetKey = (horizontalOffset.coerceIn(0f, 1f) * 1_000f).roundToInt()
         val digest = MessageDigest.getInstance("SHA-1")
-            .digest("$id\n$source".toByteArray(Charsets.UTF_8))
+            .digest("$id\n$source\n$aspectKey\n$offsetKey".toByteArray(Charsets.UTF_8))
         val hex = StringBuilder(digest.size * 2)
         for (byte in digest) {
             val value = byte.toInt() and 0xFF
@@ -215,6 +313,7 @@ class ThumbnailCache(
         const val WEBP_QUALITY = 85
         const val MAX_PARALLEL_GENERATIONS = 3
         const val TRIM_CHECK_INTERVAL = 32
+        const val DEFAULT_ASPECT = 9f / 20f
         val HEX = "0123456789abcdef".toCharArray()
     }
 }
