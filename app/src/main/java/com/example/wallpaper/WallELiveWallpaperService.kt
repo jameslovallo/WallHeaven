@@ -24,7 +24,9 @@ import com.example.WallEApplication
 import com.example.data.local.CurrentWallpaperInfo
 import com.example.data.model.ModeFilterSettings
 import com.example.worker.WallpaperIntervalWorker
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -50,6 +52,9 @@ class WallELiveWallpaperService : WallpaperService() {
 
         private var currentBitmap: Bitmap? = null
         private var currentInfo: CurrentWallpaperInfo? = null
+        private var wallpaperLoadJob: Job? = null
+        private var pendingWallpaperInfo: CurrentWallpaperInfo? = null
+        private val wallpaperLoadRequests = WallpaperLoadRequestTracker()
         private var isNsfwMode: Boolean = false
         private var activeFilters: ModeFilterSettings = ModeFilterSettings()
 
@@ -147,6 +152,7 @@ class WallELiveWallpaperService : WallpaperService() {
             } catch (e: Exception) {
                 // Ignore
             }
+            cancelPendingWallpaperLoad()
             serviceScope.cancel()
         }
 
@@ -195,23 +201,34 @@ class WallELiveWallpaperService : WallpaperService() {
 
         private fun loadAndTransitionToWallpaper(newInfo: CurrentWallpaperInfo) {
             if (newInfo.url.isBlank()) {
+                cancelPendingWallpaperLoad()
                 drawFrame()
                 return
             }
 
-            // If same wallpaper and same offset, don't re-animate
-            if (currentInfo?.id == newInfo.id && currentInfo?.url == newInfo.url && currentInfo?.horizontalOffset == newInfo.horizontalOffset && currentBitmap != null) {
-                return
-            }
-
-            // If only offset changed on the same image, update directly without reload
-            if (currentInfo?.id == newInfo.id && currentBitmap != null) {
+            // If the displayed image is still selected, update its offset without reloading it.
+            if (currentInfo?.id == newInfo.id && currentInfo?.url == newInfo.url && currentBitmap != null) {
+                cancelPendingWallpaperLoad()
+                val offsetChanged = currentInfo?.horizontalOffset != newInfo.horizontalOffset
                 currentInfo = newInfo
-                drawFrame()
+                if (offsetChanged) drawFrame()
                 return
             }
 
-            serviceScope.launch {
+            // Reuse a slow in-flight decode when only the pending image's metadata or offset changed.
+            if (
+                pendingWallpaperInfo?.id == newInfo.id &&
+                pendingWallpaperInfo?.url == newInfo.url &&
+                wallpaperLoadJob?.isActive == true
+            ) {
+                pendingWallpaperInfo = newInfo
+                return
+            }
+
+            cancelPendingWallpaperLoad()
+            val requestId = wallpaperLoadRequests.beginRequest()
+            pendingWallpaperInfo = newInfo
+            val loadJob = serviceScope.launch(start = CoroutineStart.LAZY) {
                 try {
                     // Pre-load the next image completely into memory before changing the position offset or image
                     val request = ImageRequest.Builder(this@WallELiveWallpaperService)
@@ -225,27 +242,46 @@ class WallELiveWallpaperService : WallpaperService() {
 
                     if (nextBmp != null) {
                         withContext(Dispatchers.Main) {
+                            if (!wallpaperLoadRequests.isCurrent(requestId)) return@withContext
+                            val loadedInfo = pendingWallpaperInfo ?: newInfo
+
                             if (currentBitmap != null) {
                                 // Seamless crossfade transition between wallpapers
                                 previousBitmap = currentBitmap
                                 previousOffset = currentInfo?.horizontalOffset ?: 0.5f
                                 currentBitmap = nextBmp
-                                currentInfo = newInfo
+                                currentInfo = loadedInfo
                                 fadeAnimStartTime = SystemClock.uptimeMillis()
                                 isFadeAnimating = true
                                 animHandler.removeCallbacks(animRunnable)
                                 animHandler.post(animRunnable)
                             } else {
                                 currentBitmap = nextBmp
-                                currentInfo = newInfo
+                                currentInfo = loadedInfo
                                 drawFrame()
                             }
                         }
                     }
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     Log.e("WallELiveWallpaper", "Failed to preload bitmap: ${newInfo.url}", e)
+                } finally {
+                    if (wallpaperLoadRequests.isCurrent(requestId)) {
+                        pendingWallpaperInfo = null
+                        wallpaperLoadJob = null
+                    }
                 }
             }
+            wallpaperLoadJob = loadJob
+            loadJob.start()
+        }
+
+        private fun cancelPendingWallpaperLoad() {
+            wallpaperLoadRequests.invalidate()
+            wallpaperLoadJob?.cancel()
+            wallpaperLoadJob = null
+            pendingWallpaperInfo = null
         }
 
         override fun onTouchEvent(event: MotionEvent?) {
