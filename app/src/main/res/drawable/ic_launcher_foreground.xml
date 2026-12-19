@@ -1,16 +1,30 @@
 <?xml version="1.0" encoding="utf-8"?>
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
+    <!-- WallHeaven icon drawn with the shared purple gradient
+         (135-degree downward: top-left to bottom-right). -->
     <group
         android:scaleX="2.0625"
         android:scaleY="2.0625"
         android:translateX="29.25"
         android:translateY="29.25">
         <path
-            android:fillColor="@color/ic_launcher_foreground_color"
-            android:pathData="M6,19L9,15.14L11.14,17.72L14.14,13.86L18,19H6M6,4H11V12L8.5,10.5L6,12M18,2H6A2,2 0 0,0 4,4V20A2,2 0 0,0 6,22H18A2,2 0 0,0 20,20V4A2,2 0 0,0 18,2Z" />
+            android:pathData="M6,19L9,15.14L11.14,17.72L14.14,13.86L18,19H6M6,4H11V12L8.5,10.5L6,12M18,2H6A2,2 0 0,0 4,4V20A2,2 0 0,0 6,22H18A2,2 0 0,0 20,20V4A2,2 0 0,0 18,2Z">
+            <aapt:attr name="android:fillColor">
+                <gradient
+                    android:startX="4.0"
+                    android:startY="1.964"
+                    android:endX="22.036"
+                    android:endY="20.0"
+                    android:type="linear">
+                    <item android:offset="0" android:color="#FF8D6DF1" />
+                    <item android:offset="1" android:color="#FF2063E8" />
+                </gradient>
+            </aapt:attr>
+        </path>
     </group>
 </vector>
