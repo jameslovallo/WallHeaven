@@ -31,6 +31,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -38,6 +39,12 @@ import kotlinx.coroutines.withContext
 import kotlin.math.abs
 
 class WallELiveWallpaperService : WallpaperService() {
+
+    companion object {
+        private const val TAG = "WallELiveWallpaper"
+        private const val LOAD_ATTEMPTS = 2
+        private const val LOAD_RETRY_DELAY_MS = 1200L
+    }
 
     override fun onCreateEngine(): Engine {
         return WallEEngine()
@@ -64,6 +71,13 @@ class WallELiveWallpaperService : WallpaperService() {
         private var fadeAnimStartTime = 0L
         private var isFadeAnimating = false
         private val fadeAnimDuration = 650L // Smooth, seamless crossfade
+        // Decode at about screen resolution to lower memory use. Large source
+        // images are downscaled by Coil instead of decoded at full size.
+        private val decodeBoundPx: Int by lazy {
+            val metrics = resources.displayMetrics
+            val screenMax = maxOf(metrics.widthPixels, metrics.heightPixels)
+            screenMax.coerceIn(2048, 3072)
+        }
 
         // Double tap & long press gesture detection state
         private var lastTapTime = 0L
@@ -98,6 +112,7 @@ class WallELiveWallpaperService : WallpaperService() {
                     val elapsed = now - fadeAnimStartTime
                     if (elapsed >= fadeAnimDuration) {
                         isFadeAnimating = false
+                        previousBitmap?.takeIf { it !== currentBitmap }?.recycle()
                         previousBitmap = null
                     } else {
                         shouldContinue = true
@@ -168,6 +183,11 @@ class WallELiveWallpaperService : WallpaperService() {
             drawFrame()
         }
 
+        override fun onSurfaceRedrawNeeded(holder: SurfaceHolder?) {
+            super.onSurfaceRedrawNeeded(holder)
+            drawFrame()
+        }
+
         private fun observePreferences() {
             serviceScope.launch {
                 combine(
@@ -209,9 +229,9 @@ class WallELiveWallpaperService : WallpaperService() {
             // If the displayed image is still selected, update its offset without reloading it.
             if (currentInfo?.id == newInfo.id && currentInfo?.url == newInfo.url && currentBitmap != null) {
                 cancelPendingWallpaperLoad()
-                val offsetChanged = currentInfo?.horizontalOffset != newInfo.horizontalOffset
                 currentInfo = newInfo
-                if (offsetChanged) drawFrame()
+                // Always redraw so a re-shown surface never stays blank or stale.
+                drawFrame()
                 return
             }
 
@@ -230,24 +250,24 @@ class WallELiveWallpaperService : WallpaperService() {
             pendingWallpaperInfo = newInfo
             val loadJob = serviceScope.launch(start = CoroutineStart.LAZY) {
                 try {
-                    // Pre-load the next image completely into memory before changing the position offset or image
-                    val request = ImageRequest.Builder(this@WallELiveWallpaperService)
-                        .data(newInfo.url)
-                        .size(coil.size.Size.ORIGINAL)
-                        .precision(coil.size.Precision.EXACT)
-                        .allowHardware(false)
-                        .build()
-                    val result = (imageLoader.execute(request) as? SuccessResult)?.drawable
-                    val nextBmp = (result as? BitmapDrawable)?.bitmap
-
+                    // Pre-load the next image completely into memory before changing the position offset or image.
+                    // Try each fallback source (local file, then URL, then thumbnail) with retries.
+                    val nextBmp = loadWallpaperBitmap(newInfo, requestId)
                     if (nextBmp != null) {
                         withContext(Dispatchers.Main) {
-                            if (!wallpaperLoadRequests.isCurrent(requestId)) return@withContext
+                            if (!wallpaperLoadRequests.isCurrent(requestId)) {
+                                if (nextBmp !== currentBitmap && nextBmp !== previousBitmap) {
+                                    nextBmp.recycle()
+                                }
+                                return@withContext
+                            }
                             val loadedInfo = pendingWallpaperInfo ?: newInfo
+                            val oldBmp = currentBitmap
 
-                            if (currentBitmap != null) {
+                            if (oldBmp != null) {
                                 // Seamless crossfade transition between wallpapers
-                                previousBitmap = currentBitmap
+                                previousBitmap?.takeIf { it !== oldBmp && it !== nextBmp }?.recycle()
+                                previousBitmap = oldBmp
                                 previousOffset = currentInfo?.horizontalOffset ?: 0.5f
                                 currentBitmap = nextBmp
                                 currentInfo = loadedInfo
@@ -261,11 +281,15 @@ class WallELiveWallpaperService : WallpaperService() {
                                 drawFrame()
                             }
                         }
+                    } else {
+                        Log.w(TAG, "Could not load wallpaper image for ${newInfo.id}")
                     }
                 } catch (e: CancellationException) {
                     throw e
+                } catch (e: OutOfMemoryError) {
+                    Log.e(TAG, "Out of memory while loading wallpaper: ${newInfo.url}", e)
                 } catch (e: Exception) {
-                    Log.e("WallELiveWallpaper", "Failed to preload bitmap: ${newInfo.url}", e)
+                    Log.e(TAG, "Failed to preload bitmap: ${newInfo.url}", e)
                 } finally {
                     if (wallpaperLoadRequests.isCurrent(requestId)) {
                         pendingWallpaperInfo = null
@@ -275,6 +299,52 @@ class WallELiveWallpaperService : WallpaperService() {
             }
             wallpaperLoadJob = loadJob
             loadJob.start()
+        }
+
+        /**
+         * Local files are tried first so favorites work offline. Remote
+         * sources come next, and the thumbnail is the last fallback.
+         */
+        private fun buildLoadSources(info: CurrentWallpaperInfo): List<String> {
+            val sources = listOf(info.url, info.thumbUrl)
+                .map { it.trim() }
+                .filter { it.isNotBlank() }
+                .distinct()
+            val (local, remote) = sources.partition {
+                it.startsWith("content://") || it.startsWith("file://")
+            }
+            return local + remote
+        }
+
+        private suspend fun loadWallpaperBitmap(
+            info: CurrentWallpaperInfo,
+            requestId: Long
+        ): Bitmap? {
+            for (source in buildLoadSources(info)) {
+                for (attempt in 0 until LOAD_ATTEMPTS) {
+                    if (!wallpaperLoadRequests.isCurrent(requestId)) return null
+                    try {
+                        val request = ImageRequest.Builder(this@WallELiveWallpaperService)
+                            .data(source)
+                            .size(decodeBoundPx, decodeBoundPx)
+                            .allowHardware(false)
+                            .build()
+                        val drawable = (imageLoader.execute(request) as? SuccessResult)?.drawable
+                        val bitmap = (drawable as? BitmapDrawable)?.bitmap
+                        if (bitmap != null && !bitmap.isRecycled) return bitmap
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: OutOfMemoryError) {
+                        Log.e(TAG, "Out of memory loading wallpaper source: $source", e)
+                    } catch (e: Exception) {
+                        Log.w(TAG, "Load attempt ${attempt + 1} failed for $source: ${e.message}")
+                    }
+                    if (attempt < LOAD_ATTEMPTS - 1) {
+                        delay(LOAD_RETRY_DELAY_MS * (attempt + 1))
+                    }
+                }
+            }
+            return null
         }
 
         private fun cancelPendingWallpaperLoad() {
@@ -431,8 +501,10 @@ class WallELiveWallpaperService : WallpaperService() {
                         )
                     }
                 }
+            } catch (e: OutOfMemoryError) {
+                Log.e(TAG, "Out of memory drawing frame", e)
             } catch (e: Exception) {
-                Log.e("WallELiveWallpaper", "Error drawing frame", e)
+                Log.e(TAG, "Error drawing frame", e)
             } finally {
                 if (canvas != null) {
                     try {

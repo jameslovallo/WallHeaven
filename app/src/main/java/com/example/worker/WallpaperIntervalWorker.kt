@@ -1,6 +1,7 @@
 package com.example.worker
 
 import android.content.Context
+import android.util.Log
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingWorkPolicy
 import androidx.work.OneTimeWorkRequestBuilder
@@ -27,9 +28,13 @@ class WallpaperIntervalWorker(
         }
 
         try {
-            repository.applyNextScheduledFavoriteWallpaper()
+            val result = repository.applyNextScheduledFavoriteWallpaper()
+            if (result.isFailure) {
+                // No favorite in the active mode: fetch a fresh wallpaper instead.
+                repository.fetchAndApplyNextWallpaper()
+            }
         } catch (e: Exception) {
-            // Keep going
+            Log.w(TAG, "Scheduled wallpaper change failed", e)
         }
 
         // Reschedule next cycle only if schedule is still enabled and not paused
@@ -42,7 +47,27 @@ class WallpaperIntervalWorker(
     }
 
     companion object {
+        private const val TAG = "WallpaperIntervalWorker"
         private const val WORK_NAME = "walle_interval_wallpaper_work"
+
+        /**
+         * Schedules the next run only when no run is already pending, so an
+         * app restart does not reset the interval countdown.
+         */
+        fun ensureScheduled(context: Context, intervalMinutes: Int) {
+            val hasPending = try {
+                WorkManager.getInstance(context)
+                    .getWorkInfosForUniqueWork(WORK_NAME)
+                    .get()
+                    .any { !it.state.isFinished }
+            } catch (e: Exception) {
+                Log.w(TAG, "Could not read existing schedule state", e)
+                false
+            }
+            if (!hasPending) {
+                scheduleNext(context, intervalMinutes)
+            }
+        }
 
         fun scheduleNext(context: Context, intervalMinutes: Int) {
             val workRequest = OneTimeWorkRequestBuilder<WallpaperIntervalWorker>()

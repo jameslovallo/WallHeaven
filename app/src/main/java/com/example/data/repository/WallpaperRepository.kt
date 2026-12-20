@@ -22,6 +22,7 @@ import com.example.util.FolderUtils
 import com.example.util.ThumbnailCache
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
@@ -31,6 +32,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
+import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 
 class WallpaperRepository(
@@ -49,6 +51,8 @@ class WallpaperRepository(
 
     companion object {
         private const val TAG = "WallpaperRepo"
+        private const val INITIAL_LOAD_ATTEMPTS = 3
+        private const val INITIAL_LOAD_RETRY_DELAY_MS = 2000L
 
         fun buildWallhavenQuery(query: String?): String? {
             if (query.isNullOrBlank()) return null
@@ -157,6 +161,35 @@ class WallpaperRepository(
         return favorite.thumbUrl.takeIf { it.startsWith("content://") }
     }
 
+    /**
+     * Picks the best readable source for a favorite. A local copy is used
+     * first so the live wallpaper works offline. If the local copy is gone,
+     * fall back to the stored URL and then the thumbnail.
+     */
+    private fun resolveFavoriteLoadSource(fav: FavoriteWallpaper): String {
+        readableLocalUri(fav.localFilePath)?.let { return it }
+        readableLocalUri(fav.thumbUrl)?.let { return it }
+        return fav.url.ifBlank { fav.thumbUrl }
+    }
+
+    private fun readableLocalUri(raw: String?): String? {
+        val value = raw?.trim().orEmpty()
+        if (value.isBlank()) return null
+        if (value.startsWith("content://")) {
+            return try {
+                context.contentResolver.openFileDescriptor(Uri.parse(value), "r")?.use { value }
+            } catch (e: Exception) {
+                Log.w(TAG, "Local favorite file is not readable: $value", e)
+                null
+            }
+        }
+        if (value.startsWith("file://")) {
+            val path = Uri.parse(value).path
+            if (path != null && File(path).exists()) return value
+        }
+        return null
+    }
+
     fun getOppositeModeFavoritesCount(isNsfw: Boolean): Flow<Int> =
         favoriteDao.getFavoritesCountByPurities(puritiesForMode(!isNsfw))
 
@@ -241,7 +274,7 @@ class WallpaperRepository(
         val favTags = parseTags(fav.tags)
         preferences.setCurrentWallpaper(
             id = fav.id,
-            url = fav.url,
+            url = resolveFavoriteLoadSource(fav),
             thumbUrl = fav.thumbUrl,
             purity = fav.purity,
             category = fav.category,
@@ -301,13 +334,21 @@ class WallpaperRepository(
     /**
      * Ensures an initial wallpaper is applied exactly once on fresh install,
      * even if invoked from both Application and ViewModel startup paths.
+     * Retries with a short backoff so a temporary network failure does not
+     * leave the live wallpaper empty.
      */
     suspend fun ensureInitialWallpaperLoaded() = withContext(Dispatchers.IO) {
         initialFetchMutex.withLock {
             if (preferences.currentWallpaperFlow.first().url.isNotBlank()) return@withLock
             val isNsfw = preferences.isNsfwModeFlow.first()
             val targetTag = if (isNsfw) "model" else "nature"
-            fetchAndApplyInitialWallpaper(isNsfw, targetTag)
+            repeat(INITIAL_LOAD_ATTEMPTS) { attempt ->
+                fetchAndApplyInitialWallpaper(isNsfw, targetTag)
+                if (preferences.currentWallpaperFlow.first().url.isNotBlank()) return@withLock
+                if (attempt < INITIAL_LOAD_ATTEMPTS - 1) {
+                    delay(INITIAL_LOAD_RETRY_DELAY_MS * (attempt + 1))
+                }
+            }
         }
     }
 

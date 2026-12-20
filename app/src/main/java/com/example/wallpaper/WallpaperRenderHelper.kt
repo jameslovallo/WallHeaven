@@ -73,18 +73,28 @@ object WallpaperRenderHelper {
 
         val blurPercent = (filters.blur.coerceIn(0f, 0.1f) * 100f).toInt()
         if (blurPercent >= 1) {
+            var cropped: Bitmap? = null
+            var scaled: Bitmap? = null
+            var blurred: Bitmap? = null
             try {
-                val cropped = Bitmap.createBitmap(bitmap, srcRect.left, srcRect.top, srcRect.width(), srcRect.height())
+                val crop = Bitmap.createBitmap(bitmap, srcRect.left, srcRect.top, srcRect.width(), srcRect.height())
+                cropped = crop
                 val scaleFactor = 0.25f
-                val smallW = max(1, (cropped.width * scaleFactor).toInt())
-                val smallH = max(1, (cropped.height * scaleFactor).toInt())
-                val scaled = Bitmap.createScaledBitmap(cropped, smallW, smallH, true)
-                val blurred = fastBlur(scaled, blurPercent.coerceIn(1, 15))
-                canvas.drawBitmap(blurred, null, dstRect, paint)
-                if (cropped != bitmap) cropped.recycle()
-                if (scaled != blurred) scaled.recycle()
+                val smallW = max(1, (crop.width * scaleFactor).toInt())
+                val smallH = max(1, (crop.height * scaleFactor).toInt())
+                val scaledBmp = Bitmap.createScaledBitmap(crop, smallW, smallH, true)
+                scaled = scaledBmp
+                val blurredBmp = fastBlur(scaledBmp, blurPercent.coerceIn(1, 15))
+                blurred = blurredBmp
+                canvas.drawBitmap(blurredBmp, null, dstRect, paint)
             } catch (e: Exception) {
                 canvas.drawBitmap(bitmap, srcRect, dstRect, paint)
+            } finally {
+                // Free every temporary bitmap, including the blurred frame,
+                // so repeated animation frames do not pile up memory.
+                blurred?.takeIf { it !== scaled }?.recycle()
+                scaled?.takeIf { it !== cropped }?.recycle()
+                cropped?.takeIf { it !== bitmap }?.recycle()
             }
         } else {
             canvas.drawBitmap(bitmap, srcRect, dstRect, paint)

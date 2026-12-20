@@ -31,10 +31,13 @@ class WallEApplication : Application(), ImageLoaderFactory {
     override fun onCreate() {
         super.onCreate()
 
-        // Start interval worker based on configured interval
+        // Start interval worker only when the schedule is active, and keep an
+        // already pending run instead of resetting the countdown.
         appScope.launch {
-            val interval = preferences.intervalMinutesFlow.first()
-            WallpaperIntervalWorker.scheduleNext(this@WallEApplication, interval)
+            if (preferences.isScheduleEnabledFlow.first() && !preferences.isSlideshowPausedFlow.first()) {
+                val interval = preferences.intervalMinutesFlow.first().coerceAtLeast(1)
+                WallpaperIntervalWorker.ensureScheduled(this@WallEApplication, interval)
+            }
             repository.ensureInitialWallpaperLoaded()
         }
     }
