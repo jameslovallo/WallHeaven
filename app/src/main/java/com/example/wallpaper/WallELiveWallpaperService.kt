@@ -18,12 +18,12 @@ import android.view.MotionEvent
 import android.view.SurfaceHolder
 import androidx.core.content.ContextCompat
 import coil.Coil
+import coil.request.CachePolicy
 import coil.request.ImageRequest
 import coil.request.SuccessResult
 import com.example.WallEApplication
 import com.example.data.local.CurrentWallpaperInfo
 import com.example.data.model.ModeFilterSettings
-import com.example.worker.WallpaperIntervalWorker
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -55,7 +55,6 @@ class WallELiveWallpaperService : WallpaperService() {
         // Shared singleton so live-wallpaper decode reuses the app cache.
         private val imageLoader = Coil.imageLoader(this@WallELiveWallpaperService)
         private val preferences by lazy { (applicationContext as WallEApplication).preferences }
-        private val repository by lazy { (applicationContext as WallEApplication).repository }
 
         private var currentBitmap: Bitmap? = null
         private var currentInfo: CurrentWallpaperInfo? = null
@@ -79,58 +78,27 @@ class WallELiveWallpaperService : WallpaperService() {
             screenMax.coerceIn(2048, 3072)
         }
 
-        // Double tap & long press gesture detection state
-        private var lastTapTime = 0L
-        private var lastTapX = 0f
-        private var lastTapY = 0f
-        private val doubleTapThreshold = 350L
-        private val doubleTapDistance = 120f
-
+        // Long press gesture detection state (the only home screen gesture).
         private var touchDownX = 0f
         private var touchDownY = 0f
-        private var isLongPressFired = false
         private val longPressThreshold = 1100L
         private val longPressRunnable = Runnable {
-            isLongPressFired = true
-            handleLongPress(touchDownX, touchDownY)
+            handleLongPress()
         }
 
-        // Action feedback animation state (Skip)
-        private var feedbackAnimStartTime = 0L
-        private var feedbackAnimX = 0f
-        private var feedbackAnimY = 0f
-        private var feedbackIconType = WallpaperRenderHelper.FeedbackIconType.SKIP
-        private var isFeedbackAnimating = false
-        private val feedbackAnimDuration = 800L
         private val animHandler = Handler(Looper.getMainLooper())
         private val animRunnable = object : Runnable {
             override fun run() {
-                var shouldContinue = false
                 val now = SystemClock.uptimeMillis()
-
-                if (isFadeAnimating) {
-                    val elapsed = now - fadeAnimStartTime
-                    if (elapsed >= fadeAnimDuration) {
-                        isFadeAnimating = false
-                        previousBitmap?.takeIf { it !== currentBitmap }?.recycle()
-                        previousBitmap = null
-                    } else {
-                        shouldContinue = true
-                    }
-                }
-
-                if (isFeedbackAnimating) {
-                    val elapsed = now - feedbackAnimStartTime
-                    if (elapsed >= feedbackAnimDuration) {
-                        isFeedbackAnimating = false
-                    } else {
-                        shouldContinue = true
-                    }
-                }
-
-                drawFrame()
-
-                if (shouldContinue) {
+                if (!isFadeAnimating) return
+                val elapsed = now - fadeAnimStartTime
+                if (elapsed >= fadeAnimDuration) {
+                    isFadeAnimating = false
+                    previousBitmap?.takeIf { it !== currentBitmap }?.recycle()
+                    previousBitmap = null
+                    drawFrame()
+                } else {
+                    drawFrame()
                     animHandler.postDelayed(this, 16)
                 }
             }
@@ -158,7 +126,6 @@ class WallELiveWallpaperService : WallpaperService() {
 
         override fun onDestroy() {
             super.onDestroy()
-            isFeedbackAnimating = false
             isFadeAnimating = false
             animHandler.removeCallbacks(animRunnable)
             animHandler.removeCallbacks(longPressRunnable)
@@ -328,10 +295,16 @@ class WallELiveWallpaperService : WallpaperService() {
                             .data(source)
                             .size(decodeBoundPx, decodeBoundPx)
                             .allowHardware(false)
+                            // Decode a fresh bitmap owned by this service. Shared
+                            // memory-cache bitmaps must not be recycled later.
+                            .memoryCachePolicy(CachePolicy.DISABLED)
+                            .crossfade(false)
                             .build()
                         val drawable = (imageLoader.execute(request) as? SuccessResult)?.drawable
                         val bitmap = (drawable as? BitmapDrawable)?.bitmap
-                        if (bitmap != null && !bitmap.isRecycled) return bitmap
+                        if (bitmap != null && !bitmap.isRecycled && bitmap.width > 0 && bitmap.height > 0) {
+                            return bitmap
+                        }
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: OutOfMemoryError) {
@@ -362,7 +335,6 @@ class WallELiveWallpaperService : WallpaperService() {
                 MotionEvent.ACTION_DOWN -> {
                     touchDownX = event.x
                     touchDownY = event.y
-                    isLongPressFired = false
                     animHandler.removeCallbacks(longPressRunnable)
                     animHandler.postDelayed(longPressRunnable, longPressThreshold)
                 }
@@ -373,58 +345,8 @@ class WallELiveWallpaperService : WallpaperService() {
                         animHandler.removeCallbacks(longPressRunnable)
                     }
                 }
-                MotionEvent.ACTION_UP -> {
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     animHandler.removeCallbacks(longPressRunnable)
-                    if (!isLongPressFired) {
-                        val now = SystemClock.uptimeMillis()
-                        val dx = abs(event.x - lastTapX)
-                        val dy = abs(event.y - lastTapY)
-
-                        if (now - lastTapTime <= doubleTapThreshold && dx <= doubleTapDistance && dy <= doubleTapDistance) {
-                            // Double tap triggered: skip to next favorite wallpaper and reset timer
-                            handleDoubleTap(event.x, event.y)
-                            lastTapTime = 0L
-                        } else {
-                            lastTapTime = now
-                            lastTapX = event.x
-                            lastTapY = event.y
-                        }
-                    }
-                }
-                MotionEvent.ACTION_CANCEL -> {
-                    animHandler.removeCallbacks(longPressRunnable)
-                }
-            }
-        }
-
-        private fun handleDoubleTap(x: Float, y: Float) {
-            serviceScope.launch {
-                // Toggle the synchronized play/pause state. This keeps the
-                // homescreen double tap, the settings "Automatic Schedule"
-                // switch, and the now-playing play/pause button in sync.
-                val currentlyPaused = preferences.isSlideshowPausedFlow.first()
-                val nextPaused = !currentlyPaused
-                preferences.setSlideshowPaused(nextPaused)
-
-                if (!nextPaused) {
-                    // Resuming: skip to next favorite wallpaper and reset timer
-                    repository.applyNextScheduledFavoriteWallpaper()
-                    val interval = preferences.intervalMinutesFlow.first().coerceAtLeast(1)
-                    WallpaperIntervalWorker.scheduleNext(this@WallELiveWallpaperService, interval)
-                } else {
-                    // Pausing: cancel scheduled advance
-                    WallpaperIntervalWorker.cancel(this@WallELiveWallpaperService)
-                }
-
-                // Show skip/pause/resume icon where user tapped
-                withContext(Dispatchers.Main) {
-                    feedbackIconType = if (nextPaused) WallpaperRenderHelper.FeedbackIconType.PAUSE else WallpaperRenderHelper.FeedbackIconType.RESUME
-                    feedbackAnimX = x
-                    feedbackAnimY = y
-                    feedbackAnimStartTime = SystemClock.uptimeMillis()
-                    isFeedbackAnimating = true
-                    animHandler.removeCallbacks(animRunnable)
-                    animHandler.post(animRunnable)
                 }
             }
         }
@@ -433,7 +355,7 @@ class WallELiveWallpaperService : WallpaperService() {
          * Holding an empty space opens the app and moves directly to the current image / now playing view.
          * The pause/play interaction on hold is removed as requested.
          */
-        private fun handleLongPress(x: Float, y: Float) {
+        private fun handleLongPress() {
             try {
                 val launchIntent = Intent(this@WallELiveWallpaperService, com.example.MainActivity::class.java).apply {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
@@ -456,7 +378,7 @@ class WallELiveWallpaperService : WallpaperService() {
                     val height = surfaceFrame.height()
 
                     val bmp = currentBitmap
-                    if (bmp != null) {
+                    if (bmp != null && !bmp.isRecycled) {
                         val offset = currentInfo?.horizontalOffset ?: 0.5f
 
                         if (isFadeAnimating) {
@@ -488,18 +410,6 @@ class WallELiveWallpaperService : WallpaperService() {
                         canvas.drawColor(Color.parseColor("#121316"))
                     }
 
-                    // Render action feedback animation (Skip) if active
-                    if (isFeedbackAnimating) {
-                        val elapsed = SystemClock.uptimeMillis() - feedbackAnimStartTime
-                        val progress = (elapsed.toFloat() / feedbackAnimDuration.toFloat()).coerceIn(0f, 1f)
-                        WallpaperRenderHelper.drawFeedbackIcon(
-                            canvas = canvas,
-                            x = feedbackAnimX,
-                            y = feedbackAnimY,
-                            type = feedbackIconType,
-                            progress = progress
-                        )
-                    }
                 }
             } catch (e: OutOfMemoryError) {
                 Log.e(TAG, "Out of memory drawing frame", e)

@@ -61,6 +61,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -69,12 +70,16 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import coil.Coil
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import coil.request.SuccessResult
 import com.example.data.local.CurrentWallpaperInfo
 import com.example.ui.components.PositionedWallpaperImage
 import com.example.ui.screens.DiscoverScreen
@@ -316,6 +321,48 @@ fun CurrentFavoriteModalContent(
             }
         }
 
+        // Keep the current preview visible until the next image is fully
+        // loaded, then crossfade to it. This prevents a blank or partial image
+        // from appearing while the next wallpaper loads.
+        val context = LocalContext.current
+        val imageLoader = Coil.imageLoader(context)
+        var previewWidthPx by remember { mutableIntStateOf(0) }
+        var previewHeightPx by remember { mutableIntStateOf(0) }
+        var displayedWallpaper by remember { mutableStateOf(currentWallpaper) }
+        val latestWallpaper by rememberUpdatedState(currentWallpaper)
+        val targetKey = currentWallpaper.id.ifBlank {
+            currentWallpaper.url.ifBlank { currentWallpaper.thumbUrl }
+        }
+        val displayedKey = displayedWallpaper.id.ifBlank {
+            displayedWallpaper.url.ifBlank { displayedWallpaper.thumbUrl }
+        }
+        LaunchedEffect(targetKey, previewWidthPx, previewHeightPx) {
+            // Same image: it is already displayed, so offset changes apply live.
+            if (targetKey == displayedKey) return@LaunchedEffect
+            if (previewWidthPx <= 0 || previewHeightPx <= 0) return@LaunchedEffect
+            val sources = listOf(latestWallpaper.url, latestWallpaper.thumbUrl)
+                .map { it.trim() }
+                .filter { it.isNotBlank() }
+                .distinct()
+            for (source in sources) {
+                val result = imageLoader.execute(
+                    ImageRequest.Builder(context)
+                        .data(source)
+                        .size(previewWidthPx, previewHeightPx)
+                        .crossfade(false)
+                        .build()
+                )
+                if (result is SuccessResult) break
+            }
+            // Show the fully decoded image. Offset changes made during the
+            // load are kept because we read the latest state here.
+            displayedWallpaper = latestWallpaper
+        }
+
+        // For the same image, read the live state so offset changes apply
+        // immediately. A pending image stays hidden until it is fully loaded.
+        val visibleWallpaper = if (targetKey == displayedKey) currentWallpaper else displayedWallpaper
+
         val identifier = currentWallpaper.id.ifBlank {
             currentWallpaper.url.ifBlank { currentWallpaper.thumbUrl }
         }
@@ -327,18 +374,18 @@ fun CurrentFavoriteModalContent(
             modifier = Modifier
                 .fillMaxWidth(0.70f)
                 .aspectRatio(deviceAspect)
+                .onSizeChanged {
+                    previewWidthPx = it.width
+                    previewHeightPx = it.height
+                }
                 .clip(RoundedCornerShape(26.dp))
                 .background(MaterialTheme.colorScheme.surfaceVariant)
                 .testTag("modal_preview_card")
         ) {
             // Seamless crossfade transition between wallpapers when skipped.
-            // Keyed on identity only so a positioning change repositions the
-            // image without re-triggering the fade / reload.
-            val wallpaperKey = remember(currentWallpaper.id, currentWallpaper.url) {
-                currentWallpaper.id.ifBlank { currentWallpaper.url }
-            }
+            // The fade starts only after the next image is fully loaded.
             AnimatedContent(
-                targetState = wallpaperKey,
+                targetState = visibleWallpaper,
                 transitionSpec = {
                     fadeIn(
                         animationSpec = androidx.compose.animation.core.tween(durationMillis = 400)
@@ -346,9 +393,9 @@ fun CurrentFavoriteModalContent(
                         animationSpec = androidx.compose.animation.core.tween(durationMillis = 400)
                     )
                 },
+                contentKey = { it.id.ifBlank { it.url.ifBlank { it.thumbUrl } } },
                 label = "wallpaper_fade_preview"
-            ) {
-                val targetWp = currentWallpaper
+            ) { targetWp ->
                 val url = targetWp.url.ifBlank { targetWp.thumbUrl }
                 if (url.isNotBlank()) {
                     NowPlayingPreview(
