@@ -14,10 +14,10 @@
          right, lit like the reference sky: cool blue-gray light at the top
          left, warm peach horizon light at the bottom right (gray rock,
          green vegetation, warm-white snow caps).
-         The symmetric heart has its bottom point exactly on that V point.
-         Its straight lower edges rise parallel to the inner mountain
-         slope and both round lobes are tangent to them, so the heart fits
-         inside the V between the peaks. -->
+         The symmetric heart is raised above that V point: its bottom point
+         is on the same vertical axis, and its straight lower edges are
+         parallel to the two inner mountain slopes, so the heart wedge
+         fits into the space between the peaks. -->
     <!-- Left mountain (taller): gray rock, cool top-left to warm horizon-lit bottom-right -->
     <path
         android:pathData="M39,35 L0,108 L78,108 Z">
@@ -94,8 +94,8 @@
     <path
         android:pathData="M69,50 L79.76,66 L76.2,70.8 L72.9,66.4 L69.0,72.0 L65.1,66.4 L61.8,70.8 L58.24,66 Z"
         android:fillColor="#FFFFF5E9" />
-    <!-- Heart: tip on the V intersection, straight lower edges parallel to the inner slope -->
+    <!-- Heart: raised above the V intersection, lower edges parallel to the two inner slopes -->
     <path
-        android:pathData="M56.748,68.221 L47.256,50.454 A6,6 0 0,1 56.748,43.341 A6,6 0 0,1 66.24,50.454 Z"
+        android:pathData="M56.748,62 L50.976,51.195 A5.4,5.4 0 1,1 56.748,42.734 A5.4,5.4 0 1,1 65.128,49.538 Z"
         android:fillColor="#FFFFFBF3" />
 </vector>
