@@ -5,26 +5,97 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- WallHeaven icon drawn with the shared purple gradient
-         (135-degree downward: top-left to bottom-right). -->
-    <group
-        android:scaleX="2.0625"
-        android:scaleY="2.0625"
-        android:translateX="29.25"
-        android:translateY="29.25">
-        <path
-            android:pathData="M6,19L9,15.14L11.14,17.72L14.14,13.86L18,19H6M6,4H11V12L8.5,10.5L6,12M18,2H6A2,2 0 0,0 4,4V20A2,2 0 0,0 6,22H18A2,2 0 0,0 20,20V4A2,2 0 0,0 18,2Z">
-            <aapt:attr name="android:fillColor">
-                <gradient
-                    android:startX="4.0"
-                    android:startY="1.964"
-                    android:endX="22.036"
-                    android:endY="20.0"
-                    android:type="linear">
-                    <item android:offset="0" android:color="#FF8D6DF1" />
-                    <item android:offset="1" android:color="#FF2063E8" />
-                </gradient>
-            </aapt:attr>
-        </path>
-    </group>
+    <!-- Sunrise launcher foreground, inside the adaptive-icon safe zone.
+         Two flat triangular mountains with bases on the bottom edge (y=108):
+         the left peak is at (39,35) and the shorter right peak is at (69,50).
+         Their inner slopes meet at (56.748, 68.221): the downward point of
+         the negative-space triangle between the two peaks. Each mountain
+         has no divider and is gradient-filled from top left to bottom
+         right, lit like the reference sky: cool blue-gray light at the top
+         left, warm peach horizon light at the bottom right (gray rock,
+         green vegetation, warm-white snow caps).
+         The symmetric heart has its bottom point exactly on that V point.
+         Its straight lower edges rise parallel to the inner mountain
+         slope and both round lobes are tangent to them, so the heart fits
+         inside the V between the peaks. -->
+    <!-- Left mountain (taller): gray rock, cool top-left to warm horizon-lit bottom-right -->
+    <path
+        android:pathData="M39,35 L0,108 L78,108 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="0"
+                android:startY="35"
+                android:endX="78"
+                android:endY="108"
+                android:type="linear">
+                <item android:offset="0" android:color="#FF737B90" />
+                <item android:offset="0.38" android:color="#FF8C8E9C" />
+                <item android:offset="0.7" android:color="#FFAE9D97" />
+                <item android:offset="1" android:color="#FFC8A88F" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <!-- Left mountain: green vegetation, cool sage top-left to warm olive bottom-right -->
+    <path
+        android:pathData="M13.36,83 L17.5,77.2 L22,82.6 L27,76.4 L32,82.2 L37,76.0 L42,82.2 L47,76.4 L52,82.4 L57,77.2 L61,82.6 L64.64,83 L78,108 L0,108 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="0"
+                android:startY="35"
+                android:endX="78"
+                android:endY="108"
+                android:type="linear">
+                <item android:offset="0" android:color="#FF506E63" />
+                <item android:offset="0.42" android:color="#FF6C8674" />
+                <item android:offset="0.72" android:color="#FF838F6C" />
+                <item android:offset="1" android:color="#FF9F9866" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <!-- Left mountain: flat warm-white snow cap -->
+    <path
+        android:pathData="M39,35 L49.685,55 L45.6,60.4 L42.0,55.4 L39.0,62.4 L36.0,55.4 L32.4,60.4 L28.315,55 Z"
+        android:fillColor="#FFFFF5E9" />
+    <!-- Right mountain (shorter): gray rock, cool top-left to warm horizon-lit bottom-right -->
+    <path
+        android:pathData="M69,50 L30,108 L108,108 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="30"
+                android:startY="50"
+                android:endX="108"
+                android:endY="108"
+                android:type="linear">
+                <item android:offset="0" android:color="#FF7E8699" />
+                <item android:offset="0.38" android:color="#FF9796A0" />
+                <item android:offset="0.7" android:color="#FFB6A197" />
+                <item android:offset="1" android:color="#FFCEAB8F" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <!-- Right mountain: green vegetation, cool sage top-left to warm olive bottom-right -->
+    <path
+        android:pathData="M43.45,88 L47.3,82.8 L51.3,87.4 L55.6,81.6 L60.2,87.0 L65,81.2 L70,87.0 L74.8,81.4 L79.8,87.4 L84.2,82.0 L88.8,87.2 L94.55,88 L108,108 L30,108 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="30"
+                android:startY="50"
+                android:endX="108"
+                android:endY="108"
+                android:type="linear">
+                <item android:offset="0" android:color="#FF527066" />
+                <item android:offset="0.42" android:color="#FF748C77" />
+                <item android:offset="0.72" android:color="#FF8B926A" />
+                <item android:offset="1" android:color="#FFA69A66" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <!-- Right mountain: flat warm-white snow cap -->
+    <path
+        android:pathData="M69,50 L79.76,66 L76.2,70.8 L72.9,66.4 L69.0,72.0 L65.1,66.4 L61.8,70.8 L58.24,66 Z"
+        android:fillColor="#FFFFF5E9" />
+    <!-- Heart: tip on the V intersection, straight lower edges parallel to the inner slope -->
+    <path
+        android:pathData="M56.748,68.221 L47.256,50.454 A6,6 0 0,1 56.748,43.341 A6,6 0 0,1 66.24,50.454 Z"
+        android:fillColor="#FFFFFBF3" />
 </vector>

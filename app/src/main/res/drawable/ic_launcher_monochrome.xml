@@ -4,13 +4,28 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <group
-        android:scaleX="2.0625"
-        android:scaleY="2.0625"
-        android:translateX="29.25"
-        android:translateY="29.25">
-        <path
-            android:fillColor="#FF000000"
-            android:pathData="M6,19L9,15.14L11.14,17.72L14.14,13.86L18,19H6M6,4H11V12L8.5,10.5L6,12M18,2H6A2,2 0 0,0 4,4V20A2,2 0 0,0 6,22H18A2,2 0 0,0 20,20V4A2,2 0 0,0 18,2Z" />
-    </group>
+    <!-- Monochrome (themed) layer: one-color silhouette of the two
+         mountains and the plain heart. Snow caps are separated from the
+         mountain bodies by thin transparent gaps so the shapes stay
+         readable when the launcher tints the layer. -->
+    <!-- Left mountain snow cap -->
+    <path
+        android:pathData="M39,35 L49.685,55 L45.6,60.4 L42.0,55.4 L39.0,62.4 L36.0,55.4 L32.4,60.4 L28.315,55 Z"
+        android:fillColor="#FF000000" />
+    <!-- Left mountain body -->
+    <path
+        android:pathData="M50.65,56.8 L45.9,62.2 L42.0,57.2 L39.0,64.2 L36.0,57.2 L32.1,62.2 L27.35,56.8 L0,108 L78,108 Z"
+        android:fillColor="#FF000000" />
+    <!-- Right mountain snow cap (shorter mountain) -->
+    <path
+        android:pathData="M69,50 L79.76,66 L76.2,70.8 L72.9,66.4 L69.0,72.0 L65.1,66.4 L61.8,70.8 L58.24,66 Z"
+        android:fillColor="#FF000000" />
+    <!-- Right mountain body -->
+    <path
+        android:pathData="M80.83,67.6 L76.55,72.4 L72.9,68.0 L69.0,73.6 L65.1,68.0 L61.45,72.4 L57.17,67.6 L30,108 L108,108 Z"
+        android:fillColor="#FF000000" />
+    <!-- Heart: same silhouette as the foreground -->
+    <path
+        android:pathData="M56.748,68.221 L47.256,50.454 A6,6 0 0,1 56.748,43.341 A6,6 0 0,1 66.24,50.454 Z"
+        android:fillColor="#FF000000" />
 </vector>
