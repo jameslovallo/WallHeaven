@@ -92,11 +92,15 @@
     <path
         android:pathData="M69,50 L79.76,66 L76.2,70.8 L72.9,66.4 L69.0,72.0 L65.1,66.4 L61.8,70.8 L58.24,66 Z"
         android:fillColor="#FFFFF5E9" />
-    <!-- Heart: vertically symmetrical about x=56.748, compact and short, with
-         the top of both lobes exactly at y=35 (level with the taller peak).
-         Each lobe is a circular arc of radius 5, mirrored; the lower sides
-         are mirrored cubic curves that meet at the bottom tip (56.748, 51). -->
+    <!-- Heart: vertically symmetrical about x=56.748, with the top of both
+         humps exactly at y=35 (level with the taller peak). The humps are
+         mirrored circular arcs of radius 4.3 with centers 3.7 units off the
+         axis, so the cleft between them dips to y=37.109 and the two humps
+         read clearly. The lower sides are mirrored cubic curves that leave
+         the widest point (x=48.748 and x=64.748, y=39.3) vertically and meet
+         at the bottom tip (56.748, 51) at the slope of the inner mountain
+         slopes (about 59 degrees), so the bottom echoes the V. -->
     <path
-        android:pathData="M56.748,35.858 A5,5 0 0,0 48.948,40 C48.948,44.3 53.348,48.0 56.748,51 C60.148,48.0 64.548,44.3 64.548,40 A5,5 0 0,0 56.748,35.858 Z"
+        android:pathData="M56.748,37.109 A4.3,4.3 0 0,0 48.748,39.3 C48.748,43.6 54.348,47.006 56.748,51 C59.148,47.006 64.748,43.6 64.748,39.3 A4.3,4.3 0 0,0 56.748,37.109 Z"
         android:fillColor="#FFFFFBF3" />
 </vector>
