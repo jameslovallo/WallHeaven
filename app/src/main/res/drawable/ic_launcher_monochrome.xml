@@ -26,6 +26,6 @@
         android:fillColor="#FF000000" />
     <!-- Heart: same symmetrical silhouette as the foreground -->
     <path
-        android:pathData="M56.748,35.858 A5,5 0 0,0 48.948,40 C48.948,45.5 53.348,50.2 56.748,54 C60.148,50.2 64.548,45.5 64.548,40 A5,5 0 0,0 56.748,35.858 Z"
+        android:pathData="M56.748,35.858 A5,5 0 0,0 48.948,40 C48.948,44.3 53.348,48.0 56.748,51 C60.148,48.0 64.548,44.3 64.548,40 A5,5 0 0,0 56.748,35.858 Z"
         android:fillColor="#FF000000" />
 </vector>

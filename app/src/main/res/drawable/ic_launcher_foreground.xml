@@ -13,9 +13,9 @@
          has no divider and is gradient-filled from top left to bottom
          right, lit like the reference sky: cool blue-gray light at the top
          left, warm peach horizon light at the bottom right (gray rock,
-         green vegetation, warm-white snow caps). Stops are saturated,
-         lifted in luminosity and shifted slightly warm to complement the
-         sunrise sky. -->
+         green vegetation, warm-white snow caps). Stops are saturated and
+         shifted slightly warm to complement the sunrise sky, then darkened
+         so the mountains stand out against the pale sky. -->
     <!-- Left mountain (taller): rock, cool top-left to warm horizon-lit bottom-right -->
     <path
         android:pathData="M39,35 L0,108 L78,108 Z">
@@ -26,10 +26,10 @@
                 android:endX="78"
                 android:endY="108"
                 android:type="linear">
-                <item android:offset="0" android:color="#FF7E889E" />
-                <item android:offset="0.38" android:color="#FF989BA9" />
-                <item android:offset="0.7" android:color="#FFBBA9A3" />
-                <item android:offset="1" android:color="#FFD6B39B" />
+                <item android:offset="0" android:color="#FF6E7A93" />
+                <item android:offset="0.38" android:color="#FF878B9B" />
+                <item android:offset="0.7" android:color="#FFAD978F" />
+                <item android:offset="1" android:color="#FFCDA081" />
             </gradient>
         </aapt:attr>
     </path>
@@ -43,10 +43,10 @@
                 android:endX="78"
                 android:endY="108"
                 android:type="linear">
-                <item android:offset="0" android:color="#FF578174" />
-                <item android:offset="0.42" android:color="#FF769682" />
-                <item android:offset="0.72" android:color="#FF8E9E76" />
-                <item android:offset="1" android:color="#FFAFAB70" />
+                <item android:offset="0" android:color="#FF4E7569" />
+                <item android:offset="0.42" android:color="#FF698A75" />
+                <item android:offset="0.72" android:color="#FF819367" />
+                <item android:offset="1" android:color="#FFA6A25D" />
             </gradient>
         </aapt:attr>
     </path>
@@ -64,10 +64,10 @@
                 android:endX="108"
                 android:endY="108"
                 android:type="linear">
-                <item android:offset="0" android:color="#FF8D96A9" />
-                <item android:offset="0.38" android:color="#FFA6A5AF" />
-                <item android:offset="0.7" android:color="#FFC5AFA6" />
-                <item android:offset="1" android:color="#FFDDB89F" />
+                <item android:offset="0" android:color="#FF7C869D" />
+                <item android:offset="0.38" android:color="#FF9594A0" />
+                <item android:offset="0.7" android:color="#FFB89C91" />
+                <item android:offset="1" android:color="#FFD5A483" />
             </gradient>
         </aapt:attr>
     </path>
@@ -81,10 +81,10 @@
                 android:endX="108"
                 android:endY="108"
                 android:type="linear">
-                <item android:offset="0" android:color="#FF5B867A" />
-                <item android:offset="0.42" android:color="#FF829C87" />
-                <item android:offset="0.72" android:color="#FF99A477" />
-                <item android:offset="1" android:color="#FFB8B073" />
+                <item android:offset="0" android:color="#FF527A6F" />
+                <item android:offset="0.42" android:color="#FF729078" />
+                <item android:offset="0.72" android:color="#FF8D9A66" />
+                <item android:offset="1" android:color="#FFB0A65F" />
             </gradient>
         </aapt:attr>
     </path>
@@ -92,11 +92,11 @@
     <path
         android:pathData="M69,50 L79.76,66 L76.2,70.8 L72.9,66.4 L69.0,72.0 L65.1,66.4 L61.8,70.8 L58.24,66 Z"
         android:fillColor="#FFFFF5E9" />
-    <!-- Heart: vertically symmetrical about x=56.748, smaller, with the top
-         of both lobes exactly at y=35 (level with the taller peak). Each lobe
-         is a circular arc of radius 5, mirrored; the lower sides are mirrored
-         cubic curves that meet at the bottom tip (56.748, 54). -->
+    <!-- Heart: vertically symmetrical about x=56.748, compact and short, with
+         the top of both lobes exactly at y=35 (level with the taller peak).
+         Each lobe is a circular arc of radius 5, mirrored; the lower sides
+         are mirrored cubic curves that meet at the bottom tip (56.748, 51). -->
     <path
-        android:pathData="M56.748,35.858 A5,5 0 0,0 48.948,40 C48.948,45.5 53.348,50.2 56.748,54 C60.148,50.2 64.548,45.5 64.548,40 A5,5 0 0,0 56.748,35.858 Z"
+        android:pathData="M56.748,35.858 A5,5 0 0,0 48.948,40 C48.948,44.3 53.348,48.0 56.748,51 C60.148,48.0 64.548,44.3 64.548,40 A5,5 0 0,0 56.748,35.858 Z"
         android:fillColor="#FFFFFBF3" />
 </vector>
