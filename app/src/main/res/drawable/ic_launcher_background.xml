@@ -7,7 +7,8 @@
     android:viewportHeight="108">
     <!-- Sunrise sky sampled from the reference photo: a soft top-to-bottom
          gradient from dusty blue-gray through sage-gray, warm greige,
-         sand and peach to orange at the horizon. No neutral gray stop. -->
+         sand and peach to orange at the horizon. No neutral gray stop.
+         Saturation is raised slightly to match the richer mountains. -->
     <path android:pathData="M0,0h108v108h-108z">
         <aapt:attr name="android:fillColor">
             <gradient
@@ -16,12 +17,12 @@
                 android:endX="0"
                 android:endY="108"
                 android:type="linear">
-                <item android:offset="0" android:color="#FF849BA9" />
-                <item android:offset="0.18" android:color="#FF9CA9A6" />
-                <item android:offset="0.38" android:color="#FFBDB5A2" />
-                <item android:offset="0.56" android:color="#FFD7B58F" />
-                <item android:offset="0.76" android:color="#FFE4A775" />
-                <item android:offset="1" android:color="#FFDC8458" />
+                <item android:offset="0" android:color="#FF869FAF" />
+                <item android:offset="0.18" android:color="#FF9FADAA" />
+                <item android:offset="0.38" android:color="#FFC2B9A5" />
+                <item android:offset="0.56" android:color="#FFDEB990" />
+                <item android:offset="0.76" android:color="#FFEDAA74" />
+                <item android:offset="1" android:color="#FFE68655" />
             </gradient>
         </aapt:attr>
     </path>

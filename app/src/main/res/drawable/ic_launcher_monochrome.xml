@@ -24,8 +24,8 @@
     <path
         android:pathData="M80.83,67.6 L76.55,72.4 L72.9,68.0 L69.0,73.6 L65.1,68.0 L61.45,72.4 L57.17,67.6 L30,108 L108,108 Z"
         android:fillColor="#FF000000" />
-    <!-- Heart: same silhouette as the foreground -->
+    <!-- Heart: same symmetrical silhouette as the foreground -->
     <path
-        android:pathData="M56.748,62 L50.976,51.195 A5.4,5.4 0 1,1 56.748,42.734 A5.4,5.4 0 1,1 65.128,49.538 Z"
+        android:pathData="M56.748,35.858 A5,5 0 0,0 48.948,40 C48.948,45.5 53.348,50.2 56.748,54 C60.148,50.2 64.548,45.5 64.548,40 A5,5 0 0,0 56.748,35.858 Z"
         android:fillColor="#FF000000" />
 </vector>
